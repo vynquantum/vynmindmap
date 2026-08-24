@@ -239,6 +239,10 @@ Also on the **Map** tab, as toggles:
 - **Compact Map** — tighter spacing
 - **Uniform Topic Length** — every node the same width
 - **Display All Notes** — render notes inline instead of as badges
+- **Branch Taper** — on by default: a branch leaves the root at **Branch Line
+  Width** and narrows as it divides, smoothly along curved and straight branches
+  and a step per level on elbowed ones. It stops at a hairline it never crosses,
+  so a deep branch stays visible. Turn it off for one flat width everywhere.
 - **Wrap Text** — on by default; turn it off and every title stays on one line,
   widening its topic instead. Line breaks you typed yourself still break, and a
   fixed width becomes a minimum rather than a wrap point.
