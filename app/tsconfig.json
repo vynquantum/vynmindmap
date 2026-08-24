@@ -1,0 +1,9 @@
+{
+  // The real check is `npm run check` at the repo root, which passes
+  // ../tsconfig.app.json explicitly. This file exists so that a tool started
+  // inside app/ — svelte-check, or an editor opened on this folder — finds the
+  // Svelte config instead of walking up to the root tsconfig.json, which is the
+  // Node library's and lists no .svelte files at all.
+  "extends": "../tsconfig.app.json",
+  "include": ["src", "../src"]
+}
