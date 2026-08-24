@@ -109,7 +109,7 @@
   const layout: Layout = $derived(layoutSheet(sheet));
   // The same numbers the layout measured the notes with, so the painted note
   // fills the space the box was given for it.
-  const note = $derived(noteMetrics(sheet.settings));
+  const noteFont = $derived(noteMetrics(sheet.settings));
 
   // View transform.
   let scale = $state(1);
@@ -1986,7 +1986,7 @@
    * its own block to head, and dropping it would crowd the notes onto the rule.
    */
   function titleCenterY(n: LaidOutNode): number {
-    const mid = (n.h - n.noteLines.length * note.lineH) / 2;
+    const mid = (n.h - n.noteLines.length * noteFont.lineH) / 2;
     const hugs = isTextOnLines(sheet) && nodeShape(n) === 'none' && !n.noteLines.length;
     return hugs ? mid + LINE_HUG : mid;
   }
@@ -2360,12 +2360,14 @@
                 dominant-baseline="central"
                 text-anchor={ta.anchor}
                 font-family={sheet.settings?.globalFont ?? 'inherit'}
-                font-size={note.size}
+                font-size={noteFont.size}
                 fill={textFill(n)}
                 opacity="0.75"
               >
                 {#each n.noteLines as line, ni (ni)}
-                  <tspan x={ta.x} y={cy + (n.lines.length * n.lineH) / 2 + (ni + 0.5) * note.lineH}
+                  <tspan
+                    x={ta.x}
+                    y={cy + (n.lines.length * n.lineH) / 2 + (ni + 0.5) * noteFont.lineH}
                     >{line}</tspan
                   >
                 {/each}

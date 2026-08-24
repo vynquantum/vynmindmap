@@ -671,19 +671,10 @@
     settingsOf().globalFont = v || undefined;
     markDirty();
   }
-  function setBranchLineWidth(v: string) {
-    if (v === '') delete sheet.settings?.branchLineWidth;
-    else settingsOf().branchLineWidth = Number(v);
-    markDirty();
-  }
-  function setNoteLines(v: string) {
-    if (v === '') delete sheet.settings?.noteLines;
-    else settingsOf().noteLines = Number(v);
-    markDirty();
-  }
-  function setNoteFontSize(v: string) {
-    if (v === '') delete sheet.settings?.noteFontSize;
-    else settingsOf().noteFontSize = Number(v);
+  /** Numeric sheet settings whose empty choice means "unset, take the default". */
+  function setNum(key: keyof SheetSettings, v: string) {
+    if (v === '') delete sheet.settings?.[key];
+    else settingsOf()[key] = Number(v);
     markDirty();
   }
   function setBranchTaper(v: boolean) {
@@ -1030,7 +1021,7 @@
         >Branch Line Width
         <select
           value={sheet.settings?.branchLineWidth ?? ''}
-          onchange={(e) => setBranchLineWidth(e.currentTarget.value)}
+          onchange={(e) => setNum('branchLineWidth', e.currentTarget.value)}
         >
           <option value="">Default</option>
           {#each LINE_WIDTHS as width (width)}<option value={width}>{width} px</option>{/each}
@@ -1137,7 +1128,7 @@
           >Note Lines
           <select
             value={sheet.settings?.noteLines ?? ''}
-            onchange={(e) => setNoteLines(e.currentTarget.value)}
+            onchange={(e) => setNum('noteLines', e.currentTarget.value)}
           >
             <option value="">Default (4)</option>
             {#each [2, 3, 4, 6, 8, 12] as n (n)}<option value={n}>{n} lines</option>{/each}
@@ -1151,7 +1142,7 @@
           >Note Size
           <select
             value={sheet.settings?.noteFontSize ?? ''}
-            onchange={(e) => setNoteFontSize(e.currentTarget.value)}
+            onchange={(e) => setNum('noteFontSize', e.currentTarget.value)}
           >
             <option value="">Default (11)</option>
             {#each [8, 9, 10, 11, 13, 15, 18, 22] as n (n)}<option value={n}>{n} px</option>{/each}
