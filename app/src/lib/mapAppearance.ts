@@ -60,9 +60,7 @@ export function colorThemeFor(sheet: Sheet) {
  * tree table, grid) draw their own geometry and ignore it. */
 export function supportsTextOnLines(structure: StructureId): boolean {
   return (
-    structure.startsWith('map.') ||
-    structure.startsWith('logic.') ||
-    structure.startsWith('tree.')
+    structure.startsWith('map.') || structure.startsWith('logic.') || structure.startsWith('tree.')
   );
 }
 

@@ -88,7 +88,8 @@
   const measured = new Map<string, number>();
   if (measureCtx) {
     setTextMeasurer((text, size, weight, family) => {
-      const stack = family ?? sheet.settings?.globalFont ?? getComputedStyle(document.body).fontFamily;
+      const stack =
+        family ?? sheet.settings?.globalFont ?? getComputedStyle(document.body).fontFamily;
       // `weight` is a CSS weight, so it goes into the font string as-is. Testing
       // it for truthiness instead would measure every topic bold, since '400' is
       // a non-empty string.

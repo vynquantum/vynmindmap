@@ -3,7 +3,15 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { addChild, createWorkbook, readVmm, writeVmm, newDocument, VmmFormatError, type Workbook } from '../src/index.js';
+import {
+  addChild,
+  createWorkbook,
+  readVmm,
+  writeVmm,
+  newDocument,
+  VmmFormatError,
+  type Workbook
+} from '../src/index.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const examples = join(here, '..', 'examples');

@@ -5,9 +5,10 @@ This document defines the standard design preferences, styling guidelines, and s
 ---
 
 ## 1. Structure & Layout
+
 - **Mind Map Type**: **Text on the lines** (`structure: map.right`).
 - **Sheet Settings**:
-  ```yaml
+  ```text
   settings: {"wrapText":false,"compactMap":false,"mapPresentation":"underline"}
   ```
   - `wrapText: false`: Sizes topic width dynamically to fit text length without forced text wrapping.
@@ -18,6 +19,7 @@ This document defines the standard design preferences, styling guidelines, and s
 ---
 
 ## 2. Themes
+
 - **Supported Themes**: Use `ocean` or `classic` (configured in frontmatter as `theme: ocean` or `theme: classic`).
 
 ---
@@ -28,15 +30,15 @@ A map that is presented is a **reveal instrument**, not a wall of text. The rule
 
 - **Folded by Default**: **ALL parent branches, main topics, and sub-nodes MUST be folded/collapsed by default** (`collapsed: true`). When the mind map opens, only the central root topic is expanded, keeping all sub-trees hidden initially.
 
-### 3.1 The emoji layer — hides the *branches*
+### 3.1 The emoji layer — hides the _branches_
 
 - **Rationale**: When a parent branch (e.g., Topic X) is expanded, all of its child points would naturally be visible at the same time. To conceal the individual points and allow step-by-step presentation, an intermediate layer of **bare, expressive EMOJI nodes** (e.g., `## 🌟`, `## ⚡`, `- 💧`, `- ⚛️`) is inserted as parent nodes instead of numbers or bullet points.
 - **Behaviour**:
-  - Main topic branches (e.g. `## Topic X`) are set to `collapsed: true`. **The branch title carries no decorative emoji** — the same symbol on every branch means nothing, and the emoji layer that follows only reads as meaningful because each emoji stands for a different kind of content. A branch that is genuinely a different *kind* (a nav or reference branch among content branches) may carry one mark; content branches are plain text.
+  - Main topic branches (e.g. `## Topic X`) are set to `collapsed: true`. **The branch title carries no decorative emoji** — the same symbol on every branch means nothing, and the emoji layer that follows only reads as meaningful because each emoji stands for a different kind of content. A branch that is genuinely a different _kind_ (a nav or reference branch among content branches) may carry one mark; content branches are plain text.
   - Expanding Topic X reveals **only** the emoji parent nodes (which are also `collapsed: true`) — a row of symbols that carries no readable content.
   - The presenter opens each emoji node one by one to reveal the section underneath.
 
-### 3.2 The placeholder layer — hides the *points* (required for presentation maps)
+### 3.2 The placeholder layer — hides the _points_ (required for presentation maps)
 
 The emoji layer alone is not enough. Once a section node is opened, its points are **siblings**, so all
 of them appear at once and the room reads to the end of the section while the presenter is still on the
@@ -60,7 +62,7 @@ emoji), `collapsed: true`, with the point itself as its only child.
   is coming; they cannot read a word of it. The presenter opens one, teaches it, closes it, opens the
   next.
 - **Prefer numbers to emoji below the section level.** They restart at 1 in each section, so they double
-  as the presenter's position — *4 of 9* says how much section is left. Reserve the expressive emoji for
+  as the presenter's position — _4 of 9_ says how much section is left. Reserve the expressive emoji for
   the branch layer (§3.1), where each one stands for a different kind of content.
 - **Do not chain the points instead** (point 1 holding point 2 holding point 3). It reveals one line at a
   time, which sounds better, but each section becomes as deep as it is long — a fourteen-point section is
@@ -73,7 +75,9 @@ emoji), `collapsed: true`, with the point itself as its only child.
 ---
 
 ## 4. Child Node Content Structure
+
 Under each collapsed emoji parent node:
+
 - **Topic Title & Content**: Place the actual topic title as the single child of the emoji node, then one numbered placeholder per point beneath it (§3.2).
 - **Presenter Notes**: Everything the presenter needs and the audience must not see — exact wording, tempo, timings, warnings — goes in the node's `note` (`<!-- vmm: {"note":"…"} -->`), never in visible node text. A note is invisible to the room, so it is the safe layer.
 - **Metadata is inline**: the `<!-- vmm: … -->` comment must sit **on the node's own line**. On a line of its own it is parsed as a paragraph and becomes literal note text.
@@ -82,6 +86,7 @@ Under each collapsed emoji parent node:
 
 ## 5. VynMM Markdown Format Example
 
+<!-- prettier-ignore -->
 ```markdown
 ---
 title: System Architecture Overview
@@ -120,4 +125,4 @@ Read it as three layers: the emoji nodes appear together, the numbers under a se
 
 ---
 
-*Note: All mind maps created in this repository should adhere to these preferences unless specifically overridden.*
+_Note: All mind maps created in this repository should adhere to these preferences unless specifically overridden._
