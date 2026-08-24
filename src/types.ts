@@ -238,6 +238,10 @@ export interface SheetSettings {
   /** Lines of a shown note painted before the rest is cut off with an ellipsis.
    * Defaults to 4; raise it for maps whose notes carry the detail. */
   noteLines?: number;
+  /** Point size a shown note is painted at, 7–28. Defaults to 11 — smaller than
+   * the title, since a note is the thing you read second. A bigger note takes
+   * more room in its topic; a smaller one fits more of itself in the same box. */
+  noteFontSize?: number;
   /** Badge a collapsed branch with the number of topics folded under it,
    * counting every level rather than just its direct children. Defaults to
    * true; set false to keep the plain '+' button. */

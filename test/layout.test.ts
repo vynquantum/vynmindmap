@@ -14,6 +14,7 @@ import {
   escapeOverlap,
   sizeOf,
   setTextMeasurer,
+  noteMetrics,
   branchWidth,
   titleAnchor,
   touches,
@@ -426,6 +427,34 @@ describe('map display settings', () => {
     expect(more.noteLines.length).toBeGreaterThan(4);
     expect(more.noteLines.at(-1)!.endsWith('\u2026')).toBe(false);
     expect(more.h).toBeGreaterThan(short.h);
+  });
+
+  it('paints a note at the size the sheet asks for, and reserves room for it', () => {
+    const { sheet, narrow } = sample();
+    narrow.note = { plain: Array(12).fill('word').join(' ') };
+    sheet.settings = { displayAllNotes: true };
+    const normal = layoutSheet(sheet).nodes.find((n) => n.id === narrow.id)!;
+
+    // Bigger type fits fewer words per line and needs a taller line box, so the
+    // topic has to grow — a note that overflowed its own box would print over
+    // whatever the layout put underneath.
+    sheet.settings = { displayAllNotes: true, noteFontSize: 22 };
+    const big = layoutSheet(sheet).nodes.find((n) => n.id === narrow.id)!;
+    expect(big.noteLines.length).toBeGreaterThan(normal.noteLines.length);
+    expect(big.h).toBeGreaterThan(normal.h);
+
+    sheet.settings = { displayAllNotes: true, noteFontSize: 8 };
+    const small = layoutSheet(sheet).nodes.find((n) => n.id === narrow.id)!;
+    expect(small.h).toBeLessThan(normal.h);
+
+    // The view paints from the same helper the measurement used, clamped so a
+    // stray value out of a hand-edited file can't produce invisible or
+    // title-swallowing note text.
+    expect(noteMetrics()).toEqual({ size: 11, lineH: 15 });
+    expect(noteMetrics({ noteFontSize: 22 }).lineH).toBe(30);
+    expect(noteMetrics({ noteFontSize: 400 }).size).toBe(28);
+    expect(noteMetrics({ noteFontSize: 0 }).size).toBe(7);
+    expect(noteMetrics({ noteFontSize: Number.NaN }).size).toBe(11);
   });
 
   it('keeps a long title on one line, and widens the topic, when wrapping is off', () => {

@@ -80,8 +80,9 @@ background: {"color":"#f7f7f7"}
 
 `skills/create-vmm/SKILL.md` lists every key. The visual ones worth knowing by
 hand: `branchTaper` (branches narrow as they divide — default true, false for one
-flat width), `branchLineWidth`, `displayAllNotes`, and `noteLines` (how many lines
-of a shown note are painted before the rest is cut).
+flat width), `branchLineWidth`, `displayAllNotes`, `noteLines` (how many lines of
+a shown note are painted before the rest is cut) and `noteFontSize` (how large
+that note text is).
 
 Export writes them only when the sheet has any, and unknown keys survive the
 trip — so a file written by a newer build keeps its settings when an older one

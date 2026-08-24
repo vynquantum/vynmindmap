@@ -681,6 +681,11 @@
     else settingsOf().noteLines = Number(v);
     markDirty();
   }
+  function setNoteFontSize(v: string) {
+    if (v === '') delete sheet.settings?.noteFontSize;
+    else settingsOf().noteFontSize = Number(v);
+    markDirty();
+  }
   function setBranchTaper(v: boolean) {
     if (v) delete sheet.settings?.branchTaper;
     else settingsOf().branchTaper = false;
@@ -1141,6 +1146,20 @@
         <p class="hint">
           How much of a long note a topic shows before the rest is cut off with an ellipsis. A note
           widens its topic before it lengthens it.
+        </p>
+        <label class="stack"
+          >Note Size
+          <select
+            value={sheet.settings?.noteFontSize ?? ''}
+            onchange={(e) => setNoteFontSize(e.currentTarget.value)}
+          >
+            <option value="">Default (11)</option>
+            {#each [8, 9, 10, 11, 13, 15, 18, 22] as n (n)}<option value={n}>{n} px</option>{/each}
+          </select>
+        </label>
+        <p class="hint">
+          How large the note text is. Smaller fits more of a long note in the same topic; larger
+          reads from across a room, at the cost of a bigger box.
         </p>
       {/if}
       {@render toggleRow('Branch Count', sheet.settings?.showBranchCount !== false, (v) =>

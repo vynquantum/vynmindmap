@@ -109,6 +109,30 @@ const SUMMARY_COLOR = '#64748b';
  * the note at a glance without a topic turning into a paragraph. */
 export const NOTE_LINES_DEFAULT = 4;
 
+/** Painted note size when the sheet doesn't set `noteFontSize`. Smaller than
+ * the title, since a note is the thing you read second. */
+export const NOTE_FONT_SIZE = 11;
+
+/**
+ * The size a note is painted at on a sheet, and the line box each of its lines
+ * occupies.
+ *
+ * Both the measurement here and the view's `<text>` come through this one
+ * helper, so a resized note wraps where it is drawn to wrap; deriving the line
+ * height from the size rather than pinning it keeps a bigger note's lines from
+ * printing over each other. The range is a legibility floor and a ceiling past
+ * which the note is competing with the title it belongs to.
+ */
+export function noteMetrics(settings?: Sheet['settings']): { size: number; lineH: number } {
+  const wanted = settings?.noteFontSize;
+  const size = Number.isFinite(wanted)
+    ? Math.min(28, Math.max(7, Math.round(wanted as number)))
+    : NOTE_FONT_SIZE;
+  // 1.36 is the ratio the fixed 15px line box had at the default 11px, so a
+  // sheet that never touches the setting lays out exactly as it did before.
+  return { size, lineH: Math.round(size * 1.36) };
+}
+
 /**
  * Per-sheet measurement knobs, applied by `applySettings` before any placement
  * runs. They live here rather than as parameters because `sizeOf` is called
@@ -122,6 +146,7 @@ let uniformW = 0;
 let showNotes = false;
 let wrapTitles = true;
 let noteMaxLines = NOTE_LINES_DEFAULT;
+let { size: noteSize, lineH: noteLineH } = noteMetrics();
 
 /**
  * Width of one already-wrapped line of title text.
@@ -179,6 +204,7 @@ function applySettings(sheet: Sheet): void {
   noteMaxLines = Number.isFinite(noteSetting)
     ? Math.max(1, Math.round(noteSetting as number))
     : NOTE_LINES_DEFAULT;
+  ({ size: noteSize, lineH: noteLineH } = noteMetrics(sheet.settings));
   // Measured with the knob off so the widest topic is its own natural width,
   // not a previous sheet's uniform width fed back in.
   uniformW = 0;
@@ -390,12 +416,6 @@ function headFitting(word: string, maxW: number, width: (s: string) => number): 
   return word.slice(0, n);
 }
 
-/** Note lines are smaller than the title and capped, so one long note can't
- * stretch a topic past the rest of the map. */
-export const NOTE_LINE_H = 15;
-/** Painted note size; the view renders at this too, so notes wrap where they
- * are drawn to wrap. */
-export const NOTE_FONT_SIZE = 11;
 /**
  * Measure a topic box: wraps the title (explicit newlines + greedy word wrap)
  * to at most MAX_W, and grows the box height to fit all lines.
@@ -417,7 +437,7 @@ export function sizeOf(t: Topic, depth = 1): TopicSize {
   const lineH = Math.max(18, size + 5);
 
   const note = showNotes ? (t.note?.plain ?? '').trim() : '';
-  const noteW = (s: string) => measureLine(s, NOTE_FONT_SIZE, '400', family);
+  const noteW = (s: string) => measureLine(s, noteSize, '400', family);
   // A note wraps to the box the title sized, so a long note on a short topic
   // used to fall into a tall narrow column and then get cut. Wrapping it first
   // at the widest a topic may be, and taking the widest line it actually needs,
@@ -449,7 +469,7 @@ export function sizeOf(t: Topic, depth = 1): TopicSize {
   const h = Math.max(
     NODE_H,
     Math.round(minHeight),
-    lines.length * lineH + noteLines.length * NOTE_LINE_H + PAD_Y * 2
+    lines.length * lineH + noteLines.length * noteLineH + PAD_Y * 2
   );
   return { w, h, lines, lineH, noteLines };
 }
