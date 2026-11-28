@@ -1,39 +1,43 @@
 :root {
-  /* Material Design 3 inspired tokens. Existing components consume these vars,
-     so re-theming here restyles the whole app. */
-  --md-primary: #4255c5;
-  --md-primary-hover: #3447b0;
-  --md-on-primary: #ffffff;
-  --md-secondary: #5a6acb;
+  /* VynQuantum "Obsidian & Molten Gold" brand tokens (BRAND.md). Existing
+     components consume these vars, so re-theming here restyles the whole app. */
+  --md-primary: #141318;
+  --md-primary-hover: #2a2832;
+  --md-on-primary: #faf7f0;
+  /* The top bar is an obsidian band in both themes. */
+  --nav-bg: #141318;
+  --nav-border: rgba(217, 164, 65, 0.28);
+  --nav-mark: #d9a441;
 
-  --bg: #eceef6;
+  --bg: #f4f4f5;
   --panel: #ffffff;
-  --surface-2: #f3f4fb;
-  --border: #d6d9e8;
-  --text: #1b1c22;
-  --muted: #5b5e6e;
-  --accent: #4255c5;
+  --surface-2: #eaeaef;
+  --border: rgba(20, 19, 24, 0.1);
+  --text: #141318;
+  --muted: #52515b;
+  /* Burnished gold: the only gold that reads as small text on light. */
+  --accent: #7c5305;
 
   /* Status banners */
-  --warn-bg: #fff7e6;
-  --warn-fg: #8a5a00;
-  --warn-border: #f0e0b8;
-  --err-bg: #fdecea;
-  --err-fg: #a02018;
-  --err-border: #f3c6c0;
+  --warn-bg: #fff4ec;
+  --warn-fg: #9a3412;
+  --warn-border: #f5d6c3;
+  --err-bg: #fdecec;
+  --err-fg: #b91c1c;
+  --err-border: #f3c4c4;
 
-  /* Material elevation */
-  --elev-1: 0 1px 2px rgba(16, 24, 40, 0.06), 0 1px 3px rgba(16, 24, 40, 0.1);
-  --elev-2: 0 2px 6px rgba(16, 24, 40, 0.1), 0 6px 16px rgba(16, 24, 40, 0.08);
-  --elev-3: 0 8px 24px rgba(16, 24, 40, 0.14);
+  /* Whisper shadows */
+  --elev-1: 0 1px 2px rgba(20, 19, 24, 0.05), 0 1px 3px rgba(20, 19, 24, 0.08);
+  --elev-2: 0 2px 6px rgba(20, 19, 24, 0.08), 0 6px 16px rgba(20, 19, 24, 0.06);
+  --elev-3: 0 8px 24px rgba(20, 19, 24, 0.12);
   --radius: 12px;
 
+  --display: Fraunces, Georgia, serif;
   font-family:
-    Roboto,
-    'Segoe UI',
-    Inter,
+    Manrope,
     system-ui,
     -apple-system,
+    'Segoe UI',
     sans-serif;
   color: var(--text);
   -webkit-font-smoothing: antialiased;
@@ -42,25 +46,25 @@
 /* App-wide dark theme (toolbar, panels, menus — the canvas keeps the sheet's
    own background, which is document content, not chrome). */
 :root[data-theme='dark'] {
-  --md-primary: #303a85;
-  --md-primary-hover: #3d4aa5;
-  --md-on-primary: #eef0ff;
-  --md-secondary: #5a6acb;
+  --md-primary: #d9a441;
+  --md-primary-hover: #e6b84c;
+  --md-on-primary: #14110b;
+  --nav-bg: #141218;
 
-  --bg: #14161d;
-  --panel: #1d2029;
-  --surface-2: #262a36;
-  --border: #363b4c;
-  --text: #e6e8f0;
-  --muted: #9aa1b5;
-  --accent: #8b9cf5;
+  --bg: #0b0a0f;
+  --panel: #141218;
+  --surface-2: #1d1a22;
+  --border: rgba(245, 242, 235, 0.12);
+  --text: #f5f2eb;
+  --muted: #a9a295;
+  --accent: #e6b84c;
 
-  --warn-bg: #33290f;
-  --warn-fg: #e8c377;
-  --warn-border: #4d3f19;
-  --err-bg: #391b1b;
-  --err-fg: #f0a29a;
-  --err-border: #542626;
+  --warn-bg: #2e1d12;
+  --warn-fg: #f0b48a;
+  --warn-border: #4a2e1c;
+  --err-bg: #351719;
+  --err-fg: #ff8a8f;
+  --err-border: #55242a;
 
   --elev-1: 0 1px 2px rgba(0, 0, 0, 0.35), 0 1px 3px rgba(0, 0, 0, 0.4);
   --elev-2: 0 2px 6px rgba(0, 0, 0, 0.4), 0 6px 16px rgba(0, 0, 0, 0.35);

@@ -102,7 +102,6 @@ if ($LASTEXITCODE -ne 0) { npm install }
 # --- 6. Icons -------------------------------------------------------------
 if (-not (Test-Path "src-tauri\icons\icon.ico")) {
   Info "Generating app icons..."
-  npm run make:icon
   npx tauri icon app-icon.png
 }
 

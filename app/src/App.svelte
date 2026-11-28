@@ -53,7 +53,8 @@
   import { confirmDialog } from './lib/confirm.svelte.js';
   import { TEMPLATES, templateWorkbook } from './lib/templates.js';
   import Icon from './lib/Icon.svelte';
-  import logoUrl from '../../app-icon.png';
+  import iconUrl from '../../app-icon.png';
+  import markUrl from './logo-mark.png';
 
   let exportOpen = $state(false);
   const SAMPLES = [
@@ -1237,7 +1238,7 @@
     {#if !zenMode}
       <header>
         <div class="brand">
-          <img class="brand-logo" src={logoUrl} alt="" /><span>VynMindMap</span>
+          <span class="brand-logo" style="--mark: url({markUrl})"></span><span>VynMindMap</span>
         </div>
 
         <div class="group">
@@ -1592,7 +1593,7 @@
     {:else}
       <div class="welcome">
         <div class="hero">
-          <div class="logo"><img src={logoUrl} alt="VynMindMap" /></div>
+          <img class="logo" src={iconUrl} alt="VynMindMap" />
           <h1>VynMindMap</h1>
           <p class="tagline">Visual mind mapping, stored as plain <code>.vmm</code> files.</p>
           <div class="cta">
@@ -1728,8 +1729,9 @@
     align-items: center;
     gap: 4px;
     padding: 6px 12px;
-    background: var(--md-primary);
-    color: var(--md-on-primary);
+    background: var(--nav-bg);
+    color: #faf7f0;
+    border-bottom: 1px solid var(--nav-border);
     box-shadow: var(--elev-2);
     z-index: 5;
   }
@@ -1740,18 +1742,16 @@
     font-size: 16px;
     font-weight: 700;
     letter-spacing: 0.3px;
-    color: #fff;
     margin-right: 10px;
     padding-left: 2px;
   }
+  /* The mark's own pixels are only its shape; it is painted in gold here. */
   .brand-logo {
-    width: 30px;
-    height: 30px;
-    border-radius: 8px;
-    background: #fff;
-    padding: 3px;
-    box-sizing: border-box;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
+    width: 26px;
+    height: 26px;
+    background: var(--nav-mark);
+    -webkit-mask: var(--mark) center / contain no-repeat;
+    mask: var(--mark) center / contain no-repeat;
   }
   .group {
     display: flex;
@@ -1882,7 +1882,7 @@
   }
   .update-btn {
     background: var(--md-primary);
-    color: #fff;
+    color: var(--md-on-primary);
     border-color: transparent;
     border-radius: 18px;
     padding: 5px 16px;
@@ -2052,13 +2052,7 @@
     padding: 24px;
     text-align: center;
     overflow-y: auto;
-    background:
-      radial-gradient(
-        1100px 480px at 50% -12%,
-        color-mix(in srgb, var(--accent) 12%, transparent),
-        transparent
-      ),
-      var(--bg);
+    background: var(--bg);
   }
   .hero {
     display: flex;
@@ -2067,27 +2061,18 @@
     gap: 6px;
   }
   .logo {
-    width: 88px;
-    height: 88px;
-    border-radius: 22px;
-    display: grid;
-    place-items: center;
-    background: #fff;
-    box-shadow: var(--elev-2);
+    width: 96px;
+    height: 96px;
     margin-bottom: 8px;
-    padding: 12px;
-    border: 1px solid var(--border);
-  }
-  .logo img {
-    width: 100%;
-    height: 100%;
-    object-fit: contain;
   }
   .welcome h1 {
     margin: 0;
-    font-size: 30px;
-    font-weight: 700;
-    letter-spacing: 0.3px;
+    font-family: var(--display);
+    font-variation-settings:
+      'opsz' 72,
+      'SOFT' 40;
+    font-size: 34px;
+    font-weight: 600;
   }
   .tagline {
     margin: 0;
@@ -2110,7 +2095,7 @@
   }
   .cta .primary {
     background: var(--md-primary);
-    color: #fff;
+    color: var(--md-on-primary);
     border-color: transparent;
     box-shadow: var(--elev-1);
   }
@@ -2492,8 +2477,8 @@
     color: var(--text);
   }
   .zen-sheet-tab.active {
-    background: #1d4ed8;
-    color: #fff;
+    background: var(--md-primary);
+    color: var(--md-on-primary);
     font-weight: 600;
   }
 </style>

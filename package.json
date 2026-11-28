@@ -18,7 +18,6 @@
     "tauri": "tauri",
     "app:dev": "tauri dev",
     "app:build": "tauri build",
-    "make:icon": "tsx scripts/make-icon.ts",
     "vynmm": "tsx src/cli.ts",
     "mcp": "tsx mcp/server.ts",
     "format": "prettier --write ."

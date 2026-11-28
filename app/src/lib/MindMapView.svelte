@@ -2820,6 +2820,15 @@
 
 <style>
   .canvas {
+    /* Maps keep the font they were designed in; the app chrome's brand font
+       would change every topic's width. */
+    font-family:
+      Roboto,
+      'Segoe UI',
+      Inter,
+      system-ui,
+      -apple-system,
+      sans-serif;
     position: relative;
     width: 100%;
     height: 100%;

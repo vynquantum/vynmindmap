@@ -104,7 +104,6 @@ npm ci || npm install
 # --- 5. Icons -------------------------------------------------------------
 if [ ! -f src-tauri/icons/icon.ico ]; then
   info "Generating app icons..."
-  npm run make:icon
   npx tauri icon app-icon.png
 fi
 
