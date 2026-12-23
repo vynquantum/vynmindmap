@@ -566,6 +566,29 @@ interface Cursor {
 }
 
 /** Room a topic's picture takes above its box, where the view draws it. */
+/**
+ * A fresh layout with every part that came out the same swapped for the object
+ * the last layout used, so the view can tell at a glance what needs redrawing.
+ */
+export function reuseUnchanged<T extends { id: string }>(last: Map<string, T>, now: T[]): T[] {
+  const same = (a: unknown, b: unknown): boolean =>
+    a === b ||
+    (Array.isArray(a) &&
+      Array.isArray(b) &&
+      a.length === b.length &&
+      a.every((v, i) => Object.is(v, b[i])));
+  const kept = now.map((n) => {
+    const old = last.get(n.id);
+    const keys = Object.keys(n) as (keyof T)[];
+    return old && keys.length === Object.keys(old).length && keys.every((k) => same(old[k], n[k]))
+      ? old
+      : n;
+  });
+  last.clear();
+  for (const n of kept) last.set(n.id, n);
+  return kept;
+}
+
 type Box = Pick<LaidOutNode, 'x' | 'y' | 'w' | 'h'>;
 
 /**

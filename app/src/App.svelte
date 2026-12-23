@@ -10,7 +10,8 @@
     addSheet,
     mergeDocuments,
     newDocument,
-    sheetToOpml
+    sheetToOpml,
+    walkSheetTopics
   } from '../../src/index.js';
   import {
     isTauri,
@@ -49,6 +50,7 @@
   } from './lib/recents.js';
   import { saveDraft, loadDraft, clearDraft, type Draft } from './lib/draft.js';
   import { mimeForPath } from './lib/images.js';
+  import { patch } from './lib/patch.js';
   import { modalOpen } from './lib/a11y.js';
   import MindMapView from './lib/MindMapView.svelte';
   import Inspector from './lib/Inspector.svelte';
@@ -175,7 +177,9 @@
   function restore(index: number) {
     const snap = history[index];
     if (!snap) return;
-    workbook = JSON.parse(snap) as Workbook;
+    const past = JSON.parse(snap) as Workbook;
+    if (workbook) patch(workbook, past);
+    else workbook = past;
     histIndex = index;
     activeSheet = Math.min(activeSheet, workbook.sheets.length - 1);
     // Keep the selection while the topic is still there: undoing a colour
@@ -694,8 +698,16 @@
   );
 
   let selection = $state<string[]>([]);
+  // One walk for the lot: looking each one up would search the whole map per topic.
+  function topicsWithIds(s: Sheet, ids: Set<string>): Topic[] {
+    return [...walkSheetTopics(s)].filter((t) => ids.has(t.id));
+  }
   const selectedTopics = $derived(
-    sheet ? selection.flatMap((id) => findTopic(sheet, id) ?? []) : []
+    sheet && selection.length > 1
+      ? topicsWithIds(sheet, new Set(selection))
+      : selectedTopic
+        ? [selectedTopic]
+        : []
   );
 
   let fileInput = $state<HTMLInputElement>();

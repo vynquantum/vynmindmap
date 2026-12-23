@@ -54,7 +54,8 @@
     type LaidOutNode,
     type LaidOutEdge,
     type Rect,
-    neighbour
+    neighbour,
+    reuseUnchanged
   } from './layout.js';
   import { isBoxedLevelOne, isTextOnLines } from './mapAppearance.js';
   import { attachImage, clampImageSize, IMG_DEFAULT, mimeForPath } from './images.js';
@@ -127,10 +128,15 @@
     return getComputedStyle(canvasEl ?? document.body).fontFamily;
   }
 
+  const lastNodes = new Map<string, LaidOutNode>();
+  const lastEdges = new Map<string, LaidOutEdge>();
   // Layout recomputes whenever the (proxied) sheet mutates.
   const layout: Layout = $derived.by(() => {
     fontsLoaded;
-    return layoutSheet(sheet);
+    const next = layoutSheet(sheet);
+    next.nodes = reuseUnchanged(lastNodes, next.nodes);
+    next.edges = reuseUnchanged(lastEdges, next.edges);
+    return next;
   });
   // The same numbers the layout measured the notes with, so the painted note
   // fills the space the box was given for it.
@@ -170,7 +176,12 @@
   const culling = $derived(
     !showAll && !presenterMode && layout.nodes.length > CULL_FROM && viewW > 0
   );
+  // Zoomed out this far on a big map a title is a smudge a few pixels tall, so
+  // topics are drawn as plain boxes: thousands of them are on screen at once.
+  const FAR_SCALE = 0.25;
+  const far = $derived(culling && scale < FAR_SCALE);
   const view = $derived(viewRect(tx, ty, scale, viewW, viewH));
+  const selectionSet = $derived(new Set(selection));
   const visibleNodes = $derived(
     culling ? layout.nodes.filter((n) => touches(view, n)) : layout.nodes
   );
@@ -445,7 +456,7 @@
     selectedDeco = null;
   }
   function inSelection(id: string) {
-    return selection.includes(id);
+    return selectionSet.has(id);
   }
   function isFloatingRoot(id: string) {
     return (sheet.floatingTopics ?? []).some((f) => f.id === id);
@@ -889,12 +900,9 @@
     if (!ids.length) return;
     const next = findWithParent(sheet, ids[0]!)?.parent?.id ?? null;
     let deleted = false;
-    for (const id of ids) {
-      try {
-        if (deleteTopic(sheet, id)) deleted = true;
-      } catch {
-        /* central root */
-      }
+    // The central topic stays, whatever else is selected with it.
+    for (const id of topLevelOf(ids.filter((id) => id !== sheet.rootTopic.id))) {
+      if (deleteTopic(sheet, id)) deleted = true;
     }
     if (deleted) {
       notify();
@@ -963,8 +971,20 @@
   // --- clipboard (copy / cut / paste / duplicate) ---------------------------
   /** Selected ids minus any that sit inside another selected subtree. */
   function topLevelSelection(): string[] {
-    const ids = selection.length ? [...selection] : selectedId ? [selectedId] : [];
-    return ids.filter((id) => !ids.some((other) => other !== id && isDescendant(other, id)));
+    return topLevelOf(selection.length ? [...selection] : selectedId ? [selectedId] : []);
+  }
+  function topLevelOf(ids: string[]): string[] {
+    const wanted = new Set(ids);
+    const inside = new Set<string>();
+    // One pass, parents first, so a big selection costs no more than a small one.
+    const visit = (t: Topic, covered: boolean) => {
+      if (covered) inside.add(t.id);
+      for (const c of t.children ?? []) visit(c, covered || wanted.has(t.id));
+    };
+    visit(sheet.rootTopic, false);
+    for (const t of sheet.floatingTopics ?? []) visit(t, false);
+    for (const s of sheet.summaries ?? []) visit(s.summaryTopic, false);
+    return ids.filter((id) => !inside.has(id));
   }
 
   function copySelected(): boolean {
@@ -1680,30 +1700,28 @@
         .toLowerCase()
         .replace(/([+-])0+(?=[0-9a-f])/g, '$1');
     const rules: string[] = [];
-    for (const link of document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]')) {
-      try {
-        const css = await (await fetch(link.href)).text();
-        for (const [rule] of css.matchAll(/@font-face\s*\{[^}]*\}/g)) {
-          const get = (p: string) => norm(new RegExp(`${p}:\\s*([^;}]+)`).exec(rule)?.[1] ?? '');
-          const url = /url\(([^)]+)\)/.exec(rule)?.[1]?.replace(/["']/g, '');
-          const wanted = used.some(
-            (f) =>
-              norm(f.family) === get('font-family') &&
-              norm(f.style) === (get('font-style') || 'normal') &&
-              norm(f.weight) === (get('font-weight') || 'normal') &&
-              norm(f.unicodeRange) === (get('unicode-range') || 'u+0-10ffff')
-          );
-          if (!url || !wanted) continue;
-          const file = await (await fetch(new URL(url, link.href))).arrayBuffer();
-          rules.push(
-            rule.replace(
-              /url\([^)]+\)/,
-              `url(data:font/woff2;base64,${base64(new Uint8Array(file))})`
-            )
-          );
-        }
-      } catch {
-        /* offline: the export falls back to installed fonts, as the page does */
+    for (const sheet of document.styleSheets) {
+      for (const rule of sheet.cssRules) {
+        if (!(rule instanceof CSSFontFaceRule)) continue;
+        const get = (p: string) => norm(rule.style.getPropertyValue(p));
+        const url = /url\(["']?([^"')]+)["']?\)/.exec(rule.cssText)?.[1];
+        const wanted = used.some(
+          (f) =>
+            norm(f.family) === get('font-family') &&
+            norm(f.style) === (get('font-style') || 'normal') &&
+            norm(f.weight) === (get('font-weight') || 'normal') &&
+            norm(f.unicodeRange) === (get('unicode-range') || 'u+0-10ffff')
+        );
+        if (!url || !wanted) continue;
+        const file = await (
+          await fetch(new URL(url, sheet.href ?? document.baseURI))
+        ).arrayBuffer();
+        rules.push(
+          rule.cssText.replace(
+            /url\([^)]+\)/,
+            `url(data:font/woff2;base64,${base64(new Uint8Array(file))})`
+          )
+        );
       }
     }
     return rules.join('');
@@ -1993,16 +2011,38 @@
     if (nodeShape(n) === 'none') return 'transparent';
     return n.topic.style?.fillColor ?? (colorChip(n) ? n.color : '#ffffff');
   }
-  function nodeStroke(n: LaidOutNode): string {
-    if (n.id === dragOverId && dropMode === 'child') return '#16a34a';
-    if (relMode && n.id === relSourceId) return '#9333ea';
-    if (n.id === selectedId) return '#1d4ed8';
-    if (inSelection(n.id)) return '#60a5fa';
+  /** The minimap's boxes, one path per colour rather than an element each. */
+  const miniShapes = $derived.by(() => {
+    const paths = new Map<string, string>();
+    for (const n of mini ? layout.nodes : []) {
+      const [w, h] = [Math.max(1, n.w * mini.s), Math.max(1, n.h * mini.s)];
+      const box = `M${(n.x * mini.s).toFixed(1)} ${(n.y * mini.s).toFixed(1)}h${w.toFixed(1)}v${h.toFixed(1)}h${(-w).toFixed(1)}z`;
+      paths.set(n.color, (paths.get(n.color) ?? '') + box);
+    }
+    return [...paths];
+  });
+
+  /** What sets a topic's outline apart just now, if anything. */
+  type Emphasis = 'drop' | 'source' | 'selected' | 'also-selected' | null;
+  function emphasisOf(id: string): Emphasis {
+    if (id === dragOverId && dropMode === 'child') return 'drop';
+    if (relMode && id === relSourceId) return 'source';
+    if (id === selectedId) return 'selected';
+    return inSelection(id) ? 'also-selected' : null;
+  }
+  const EMPHASIS_COLOR = {
+    drop: '#16a34a',
+    source: '#9333ea',
+    selected: '#1d4ed8',
+    'also-selected': '#60a5fa'
+  };
+  function nodeStroke(n: LaidOutNode, emphasis: Emphasis): string {
+    if (emphasis) return EMPHASIS_COLOR[emphasis];
     return n.topic.style?.borderColor ?? n.color;
   }
-  function nodeStrokeWidth(n: LaidOutNode): number {
-    if (n.id === selectedId || (n.id === dragOverId && dropMode === 'child')) return 3;
-    if (inSelection(n.id)) return 2.5;
+  function nodeStrokeWidth(n: LaidOutNode, emphasis: Emphasis): number {
+    if (emphasis === 'also-selected') return 2.5;
+    if (emphasis) return 3;
     if (nodeShape(n) === 'none') return 0;
     return colorChip(n) && !n.topic.style?.fillColor ? 0 : (n.topic.style?.borderWidth ?? 1.5);
   }
@@ -2416,7 +2456,36 @@
         {/if}
       {/each}
 
-      {#each visibleNodes as n (n.id)}
+      {#if far}
+        {#each visibleNodes as n (n.id)}
+          {@const emphasis = emphasisOf(n.id)}
+          {@const o = originOf(n)}
+          <rect
+            class="node"
+            role="button"
+            tabindex={-1}
+            aria-label={n.topic.title}
+            class:selected={n.id === selectedId}
+            x={o.x}
+            y={o.y}
+            width={n.w}
+            height={n.h}
+            rx={rxFor(n)}
+            fill={nodeShape(n) === 'none' ? n.color : nodeFill(n)}
+            stroke={nodeStroke(n, emphasis)}
+            stroke-width={emphasis ? 3 / scale : nodeStrokeWidth(n, emphasis)}
+            onpointerdown={(e) => onNodePointerDown(e, n.id)}
+            ondblclick={(e) => {
+              e.stopPropagation();
+              beginEdit(n.id);
+            }}
+          />
+        {/each}
+      {/if}
+      {#each far ? [] : visibleNodes as n (n.id)}
+        <!-- Constants, so a change of selection only reaches the topics it is about. -->
+        {@const emphasis = emphasisOf(n.id)}
+        {@const selected = n.id === selectedId}
         {@const o = originOf(n)}
         <g
           transform={`translate(${o.x} ${o.y})`}
@@ -2424,7 +2493,7 @@
           role="button"
           tabindex={-1}
           aria-label={n.topic.title}
-          class:selected={n.id === selectedId}
+          class:selected
           class:presenting-highlight={presenterMode}
           class:dragover={n.id === dragOverId}
           class:ghost={n.id === dragId}
@@ -2441,12 +2510,19 @@
               rx={n.w / 2}
               ry={n.h / 2}
               fill={nodeFill(n)}
-              stroke={nodeStroke(n)}
-              stroke-width={nodeStrokeWidth(n)}
+              stroke={nodeStroke(n, emphasis)}
+              stroke-width={nodeStrokeWidth(n, emphasis)}
             />
           {:else if nodeShape(n) === 'underline'}
-            <line x1="0" y1={n.h} x2={n.w} y2={n.h} stroke={nodeStroke(n)} stroke-width="2" />
-            {#if n.id === selectedId}
+            <line
+              x1="0"
+              y1={n.h}
+              x2={n.w}
+              y2={n.h}
+              stroke={nodeStroke(n, emphasis)}
+              stroke-width="2"
+            />
+            {#if selected}
               <rect
                 width={n.w}
                 height={n.h}
@@ -2464,8 +2540,8 @@
               rx={rxFor(n)}
               ry={rxFor(n)}
               fill={nodeFill(n)}
-              stroke={nodeStroke(n)}
-              stroke-width={nodeStrokeWidth(n)}
+              stroke={nodeStroke(n, emphasis)}
+              stroke-width={nodeStrokeWidth(n, emphasis)}
             />
           {/if}
 
@@ -2525,7 +2601,7 @@
               height={sz.h}
               preserveAspectRatio="xMidYMid meet"
             />
-            {#if n.id === selectedId && n.id !== editingId && !presenterMode && !dragId}
+            {#if selected && n.id !== editingId && !presenterMode && !dragId}
               <rect
                 class="resize-handle img-handle"
                 x={ix + sz.w - 5}
@@ -2658,7 +2734,7 @@
             </g>
           {/if}
 
-          {#if n.id === selectedId && n.id !== editingId && !presenterMode && !dragId}
+          {#if selected && n.id !== editingId && !presenterMode && !dragId}
             <rect
               class="resize-handle"
               x={n.w - 5}
@@ -2994,15 +3070,8 @@
       onpointercancel={onMinimapUp}
     >
       <rect x="0" y="0" width={mini.w} height={mini.h} fill="var(--panel)" />
-      {#each layout.nodes as n (n.id)}
-        <rect
-          x={n.x * mini.s}
-          y={n.y * mini.s}
-          width={Math.max(1, n.w * mini.s)}
-          height={Math.max(1, n.h * mini.s)}
-          fill={n.color}
-          rx="1"
-        />
+      {#each miniShapes as [color, d] (color)}
+        <path {d} fill={color} />
       {/each}
       {#if viewW > 0}
         <rect

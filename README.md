@@ -105,6 +105,7 @@ Prefer not to click through a warning? Build it yourself from source — see
   **Add summary**. Click any relationship/boundary/summary and press `Delete`.
 - **Recovery**: unsaved work survives a crash or ⌘Q; the welcome screen offers it back.
 - **Templates**: twelve starting points, each in the chart type that suits it.
+- **Works offline**: every font the app and its pickers use is bundled with it.
 - **Export**: OPML for other outliners; PNG and PDF rasterize the current sheet, SVG saves it as vector art,
   MD writes the whole map back out as Markdown.
 - **Drag**: drop on a node's middle to reparent, or near its top/bottom edge to

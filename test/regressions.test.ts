@@ -24,6 +24,7 @@ import {
   type Topic
 } from '../src/index.js';
 import { layoutSheet, neighbour } from '../app/src/lib/layout.js';
+import { patch } from '../app/src/lib/patch.js';
 import { clipText, topicsFromText } from '../app/src/lib/clipboard.js';
 
 /** `title(child, child)`, so a whole tree reads as one line in a failure. */
@@ -187,6 +188,51 @@ describe('arrow keys on charts without one direction of growth', () => {
         }
       }
       expect(seen.size, structure).toBe(nodes.length);
+    }
+  });
+});
+
+describe('patch, which undo is built on', () => {
+  it('ends up equal to the source and keeps the objects that did not change', () => {
+    const outline = (md: string) => markdownToWorkbook(md);
+    const now = outline('# R\n\n## A\n\n- a1\n- a2\n\n## B\n\n- b1\n');
+    const past = structuredClone(now);
+    const [a, b] = now.sheets[0]!.rootTopic.children!;
+    // Move, retitle, restyle, delete and add: everything an edit can do.
+    b!.children!.push(a!.children!.shift()!);
+    b!.title = 'B2';
+    b!.style = { font: { weight: 'bold' } };
+    now.sheets[0]!.rootTopic.children!.reverse();
+    now.sheets[0]!.settings = { wrapText: true };
+    addChild(now.sheets[0]!.rootTopic, 'new');
+    patch(now, structuredClone(past));
+    expect(now).toEqual(past);
+    expect(now.sheets[0]!.rootTopic.children![0]).toBe(a);
+  });
+
+  it('holds for random pairs of maps', () => {
+    let seed = 7;
+    const rnd = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+    const tree = (depth: number): Topic => ({
+      ...createTopic(`t${rnd(9)}`),
+      id: `id${rnd(40)}`,
+      ...(rnd(2) ? { markers: ['star', 'idea'].slice(rnd(3)) } : {}),
+      ...(rnd(3) ? {} : { style: { fillColor: `#${rnd(9)}` } }),
+      children: depth ? Array.from({ length: rnd(4) }, () => tree(depth - 1)) : []
+    });
+    for (let i = 0; i < 500; i++) {
+      // Ids are unique within a real map, so keep the first topic with each.
+      const [from, to] = [0, 0].map(() => {
+        const seen = new Set<string>();
+        const prune = (t: Topic): Topic => {
+          seen.add(t.id);
+          t.children = t.children!.filter((c) => !seen.has(c.id) && (prune(c), true));
+          return t;
+        };
+        return prune(tree(3));
+      }) as [Topic, Topic];
+      const want = structuredClone(to);
+      expect(patch(from, to)).toEqual(want);
     }
   });
 });
