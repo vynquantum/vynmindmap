@@ -1,10 +1,8 @@
 /**
- * Import maps written by other applications.
+ * Maps shared with other applications.
  *
- * Two lanes, both read-only — VynMM saves everything as `.vmm` or Markdown:
- *
- *   `.xmind`  ZIP with a `content.json` (XMind 2020 and later)
- *   `.opml`   the outline interchange XML most outliners can write
+ *   `.xmind`  read only: ZIP with a `content.json` (XMind 2020 and later)
+ *   `.opml`   read and written: the outline interchange XML most outliners use
  *
  * Anything we don't understand is dropped rather than guessed at, and every
  * topic gets a fresh VynMM id so ids from the other app can never collide.
@@ -12,7 +10,7 @@
 
 import { unzipSync, strFromU8 } from 'fflate';
 
-import { newId } from './model.js';
+import { newId, walkTopic } from './model.js';
 import { newDocument } from './vmm.js';
 import { markdownToWorkbook } from './markdown.js';
 import { readVmm } from './vmm.js';
@@ -65,6 +63,8 @@ const XMIND_STRUCTURES: [string, StructureId][] = [
   ['fishbone.rightHeaded', 'fishbone.right'],
   ['fishbone.leftHeaded', 'fishbone.left'],
   ['spreadsheet', 'tree-table'],
+  ['treetable', 'tree-table'],
+  ['matrix', 'matrix'],
   ['brace.right', 'brace.right'],
   ['brace.left', 'brace.left'],
   ['map', 'map.balanced']
@@ -241,6 +241,14 @@ function xmindSheet(raw: Json, index: number): Sheet {
     .filter((c): c is Json => !!c)
     .map((c) => xmindTopic(c, ids, boundaries, summaries));
 
+  // "xmind:#id" links name a topic by its old id; ours are links to the new one.
+  for (const t of [rootTopic, ...floating].flatMap((top) => [...walkTopic(top)])) {
+    if (t.hyperlink?.type !== 'topic') continue;
+    const target = ids.get(t.hyperlink.value.replace(/^xmind:#/, ''));
+    if (target) t.hyperlink = { type: 'topic', value: target };
+    else delete t.hyperlink; // points at a sheet or topic that isn't here
+  }
+
   const relationships: Relationship[] = [];
   for (const r of arr(raw.relationships)) {
     const rr = obj(r);
@@ -326,7 +334,7 @@ function decodeXml(s: string): string {
     if (code[0] === '#') {
       const n =
         code[1]?.toLowerCase() === 'x' ? parseInt(code.slice(2), 16) : Number(code.slice(1));
-      return Number.isFinite(n) ? String.fromCodePoint(n) : all;
+      return n >= 0 && n <= 0x10ffff ? String.fromCodePoint(n) : all;
     }
     return ENTITIES[code.toLowerCase()] ?? all;
   });
@@ -357,7 +365,7 @@ export function opmlToWorkbook(xml: string): Workbook {
   const roots: Topic[] = [];
   const stack: Topic[] = [];
 
-  for (const m of xml.matchAll(/<outline\b([^>]*?)(\/?)>|<\/outline\s*>/gi)) {
+  for (const m of xml.matchAll(/<outline\b((?:"[^"]*"|'[^']*'|[^>"'])*?)(\/?)>|<\/outline\s*>/gi)) {
     if (m[0].startsWith('</')) {
       stack.pop();
       continue;
@@ -392,6 +400,32 @@ export function opmlToWorkbook(xml: string): Workbook {
       }
     ]
   };
+}
+
+const encodeXml = (s: string): string =>
+  s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/\r?\n/g, '&#10;');
+
+/** A sheet as OPML: titles, notes and web links, which is all an outline holds. */
+export function sheetToOpml(sheet: Sheet): string {
+  const emit = (t: Topic, depth: number): string => {
+    const pad = '  '.repeat(depth);
+    const note = t.note?.plain ? ` _note="${encodeXml(t.note.plain)}"` : '';
+    const url = t.hyperlink?.type === 'web' ? ` url="${encodeXml(t.hyperlink.value)}"` : '';
+    const open = `${pad}<outline text="${encodeXml(t.title)}"${note}${url}`;
+    if (!t.children?.length) return `${open}/>\n`;
+    return `${open}>\n${t.children.map((c) => emit(c, depth + 1)).join('')}${pad}</outline>\n`;
+  };
+  const topics = [sheet.rootTopic, ...(sheet.floatingTopics ?? [])];
+  return (
+    `<?xml version="1.0" encoding="UTF-8"?>\n<opml version="2.0">\n` +
+    `  <head>\n    <title>${encodeXml(sheet.title)}</title>\n  </head>\n` +
+    `  <body>\n${topics.map((t) => emit(t, 2)).join('')}  </body>\n</opml>\n`
+  );
 }
 
 // ---------------------------------------------------------------------------

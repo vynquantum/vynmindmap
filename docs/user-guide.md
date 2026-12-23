@@ -40,8 +40,9 @@ That loop — Tab for deeper, Enter for wider, type, Esc — is the whole editor
 Everything below is refinement.
 
 If a blank canvas is the wrong place to start, the welcome screen offers
-**templates** — meeting notes, project plan, retrospective, decision, SWOT,
-study notes. Picking one opens an unsaved map with the branches already there;
+**templates** — meeting notes, project plan, weekly planner, brainstorm, goals
+and key results, roadmap, retrospective, decision, SWOT, root cause, org chart
+and study notes. Each card shows the chart it opens as. Picking one opens an unsaved map with the branches already there;
 edit or delete anything you don't need, then save it wherever you like. Below
 them, **sample maps** show off styling, relationships and every chart type.
 
@@ -179,12 +180,18 @@ The **Style** tab holds:
   strikethrough, and **Alignment** (left, centre, right). Alignment applies to
   the title and any note shown under it; topics are centred unless you say
   otherwise.
-- **Markers** — **Priority** 1–9 as coloured numbered chips, plus a **Progress
-  & symbols** row (task start / 25% / 50% / 75% / done, flags, stars, heart,
-  idea, question, warning, info, cross, check, rocket, fire, bomb…). Click to
-  toggle one on, click again to remove it.
+- **Markers** — **Priority** 1–9 as coloured numbered chips, **Task
+  progress** (to do / 25% / 50% / 75% / done), and **Symbols** (flags, stars,
+  heart, idea, question, warning…). Click to toggle one on, click again to
+  remove it. A topic has one priority and one progress at a time. Click the
+  progress circle on the map to tick a task off.
 - **Insert emoji** — drop an emoji straight into the title
 - **Note · link · labels · image** — see below
+
+Select several topics (**Shift-click**, or drag a box) and size, appearance,
+font and marker changes apply to all of them. **Copy style** and **Paste style**
+carry one topic's look over to others. **Default** and **Auto** in the font
+pickers hand the choice back to the map.
 
 Styles are per topic. Nothing you set here changes the map's geometry — that's
 the Map tab.
@@ -203,7 +210,9 @@ All in the Style tab's last section:
   exported `.md` a note is a `>` blockquote under its topic, so it can be
   written and edited there too.
 - **Link** — one of four kinds: a **web** URL, a local **file** path, another
-  **topic** in the map, or an **email** address.
+  **topic** in the map, or an **email** address. A small arrow on the topic's
+  corner opens a web or email link, or jumps to the linked topic. File paths are
+  kept as a note of where something is and are not opened.
 - **Labels** — short tags rendered under the title.
 - **Image** — an image embedded in the node, drawn above the title. It arrives
   at its own aspect ratio; resize it by dragging the small handle at its
@@ -264,6 +273,8 @@ canvas.
 - Click a tab to switch
 - **Double-click** a tab to rename it
 - **×** on the tab closes it (it appears on the active tab and on hover)
+- **Right-click** a tab, or use the arrow on the active one, to rename,
+  **duplicate**, **move** or delete the sheet
 
 Tabs behave like a browser's: they share the strip and shrink as you add more,
 long names truncate with an ellipsis rather than wrapping the bar onto a second
@@ -324,14 +335,20 @@ PDF or PNG rather than presenting.
 | Undo / Redo | **Ctrl+Z** / **Ctrl+Y** (or **Ctrl+Shift+Z**) |
 
 Maps save as `.vmm` files on your own disk — no account, no cloud.
-**Autosave** can be toggled in the toolbar. If you try to close with unsaved
-changes, you get a warning.
+**Autosave** can be toggled in the toolbar. Opening another map, starting a new
+one or closing the window asks first when there are unsaved changes.
+
+While a map has unsaved changes the app also keeps a recovery copy on your
+computer. After a crash, or quitting with ⌘Q, the welcome screen offers to
+**Recover** it; saving or discarding the map removes the copy.
 
 **Import**: the upload button in the toolbar reads Markdown (`.md`), OPML
 (`.opml`) and `.xmind` files — pick several at once and each becomes its own
-tab. An `.xmind` brings its structure, notes, labels, markers, links, images,
+tab. **Open** takes the same formats. An imported file opens as a new unsaved
+map, so the original is never written over. An `.xmind` brings its structure, notes, labels, markers, links, images,
 relationships, boundaries and summaries across; a file written by XMind 8 or
 older says so and asks you to re-save it in a current version first. **Export**: the Export menu offers Markdown (`.md`),
+Outline (`.opml`, the current sheet's topics and notes, for other outliners),
 Image (`.png`), Vector (`.svg`) and Document (`.pdf`). SVG is the one to pick
 for a slide, a poster or any print: it stays sharp at any size and opens in
 Illustrator, Inkscape or Figma as editable shapes. Markdown export keeps everything except
@@ -340,9 +357,8 @@ back without losing styles, links, boundaries or floating topics.
 
 **Drag and drop**: drop `.vmm`, `.md`, `.opml` or `.xmind` files straight onto
 the window. With
-nothing open, a single `.vmm` opens as itself (Save writes back to that file);
-anything else — several files, or Markdown — arrives as extra tabs on the map
-you already have open, exactly like Merge.
+nothing open, a single file simply opens (Save writes back to a `.vmm`). With a
+map open, or with several files, they arrive as extra tabs, exactly like Merge.
 
 **Merge**: the layers button folds other maps into the one you have open — pick
 any mix of the formats above and every sheet in them arrives as a new tab.
@@ -380,6 +396,7 @@ The Markdown lane is also how AI tools read and write these maps — see
 | Ctrl+A                   | Select every topic on the sheet                 |
 | Home                     | Select and centre the central topic             |
 | F2                       | Rename (double-click also works)                |
+| Any letter or number     | Retitle the selected topic by typing            |
 | Esc                      | Commit the edit / cancel drag / clear selection |
 | Delete or Backspace      | Delete topic and subtree                        |
 | Ctrl+C / Ctrl+X / Ctrl+V | Copy / Cut / Paste as child                     |
@@ -392,7 +409,7 @@ The Markdown lane is also how AI tools read and write these maps — see
 
 | Key                 | Action                          |
 | ------------------- | ------------------------------- |
-| Arrow keys          | Move selection                  |
+| Arrow keys          | Move selection, as drawn        |
 | Shift-click a topic | Add it to the selection         |
 | Space               | Collapse/expand one level       |
 | `-` / `=`           | Collapse / expand selected      |

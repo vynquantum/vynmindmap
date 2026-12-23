@@ -1,10 +1,13 @@
 <script lang="ts">
+  import { taskPath, taskProgress } from './markers.js';
   import type {
     MapPresentation,
     Sheet,
     SheetSettings,
     Topic,
     TopicShape,
+    TopicStyle,
+    FontStyle,
     StructureId
   } from '../../../src/index.js';
   import {
@@ -25,12 +28,16 @@
   let {
     sheet,
     topic,
+    topics = topic ? [topic] : [],
     resources = {},
     markDirty,
     onClose
   }: {
     sheet: Sheet;
+    /** The topic whose values the panel shows. */
     topic: Topic | null;
+    /** Every selected topic: styles, sizes and markers apply to all of them. */
+    topics?: Topic[];
     resources?: Record<string, Uint8Array>;
     markDirty: () => void;
     onClose?: () => void;
@@ -75,12 +82,14 @@
     '8': '#c95ca0',
     '9': '#64748b'
   };
+  const TASKS = [
+    { id: 'task-start', label: 'To do' },
+    { id: 'task-25%', label: '25% done' },
+    { id: 'task-50%', label: 'Half done' },
+    { id: 'task-75%', label: '75% done' },
+    { id: 'task-done', label: 'Done' }
+  ];
   const MARKERS = [
-    { id: 'task-start', icon: '🔵' },
-    { id: 'task-25%', icon: '◔' },
-    { id: 'task-50%', icon: '◑' },
-    { id: 'task-75%', icon: '◕' },
-    { id: 'task-done', icon: '✅' },
     { id: 'flag-red', icon: '🚩' },
     { id: 'flag-green', icon: '🏁' },
     { id: 'flag-blue', icon: '🗳️' },
@@ -521,137 +530,79 @@
     sheet.settings ??= {};
     return sheet.settings;
   }
-  function setNodeWidth(v: string) {
-    if (!topic) return;
-    const n = Number(v);
-    if (v === '' || !Number.isFinite(n)) delete topic.style?.width;
-    else styleOf(topic).width = clampTopicWidth(n);
+  /** Make the same change to every selected topic. */
+  function each(change: (t: Topic) => void) {
+    if (!topics.length) return;
+    for (const t of topics) change(t);
     markDirty();
+  }
+  function setNodeWidth(v: string) {
+    const n = Number(v);
+    each((t) => {
+      if (v === '' || !Number.isFinite(n)) delete t.style?.width;
+      else styleOf(t).width = clampTopicWidth(n);
+    });
   }
   function setNodeMinHeight(v: string) {
-    if (!topic) return;
     const n = Number(v);
-    if (v === '' || !Number.isFinite(n)) delete topic.style?.minHeight;
-    else styleOf(topic).minHeight = clampTopicMinHeight(n);
-    markDirty();
+    each((t) => {
+      if (v === '' || !Number.isFinite(n)) delete t.style?.minHeight;
+      else styleOf(t).minHeight = clampTopicMinHeight(n);
+    });
   }
-  function resetNodeSize() {
-    if (!topic?.style) return;
-    delete topic.style.width;
-    delete topic.style.minHeight;
-    markDirty();
+  type StyleKey = Exclude<keyof TopicStyle, 'font'>;
+  function setStyle<K extends StyleKey>(key: K, v: TopicStyle[K]) {
+    each((t) => (styleOf(t)[key] = v));
   }
-  function setShape(v: TopicShape) {
-    if (topic) {
-      styleOf(topic).shape = v;
-      markDirty();
-    }
+  /** Back to automatic: the theme and the sheet's settings decide again. */
+  function clearStyle(...keys: StyleKey[]) {
+    each((t) => {
+      for (const key of keys) delete t.style?.[key];
+    });
   }
-  function setFill(v: string) {
-    if (topic) {
-      styleOf(topic).fillColor = v;
-      markDirty();
-    }
+  function setFont<K extends keyof FontStyle>(key: K, v: FontStyle[K] | undefined) {
+    each((t) => {
+      if (v === undefined) delete t.style?.font?.[key];
+      else fontOf(t)[key] = v;
+    });
   }
-  function clearFill() {
-    if (topic?.style) {
-      delete topic.style.fillColor;
-      markDirty();
-    }
+  /** Turn a font attribute on for all, or off when the shown topic has it. */
+  function toggleFont<K extends keyof FontStyle>(key: K, on: FontStyle[K], off: FontStyle[K]) {
+    setFont(key, font?.[key] === on ? off : on);
   }
-  function setBorder(v: string) {
-    if (topic) {
-      styleOf(topic).borderColor = v;
-      markDirty();
-    }
+  const resetNodeSize = () => clearStyle('width', 'minHeight');
+  const setShape = (v: string) => (v ? setStyle('shape', v as TopicShape) : clearStyle('shape'));
+  const setFill = (v: string) => setStyle('fillColor', v);
+  const setBorder = (v: string) => setStyle('borderColor', v);
+  const setLineColor = (v: string) => setStyle('lineColor', v);
+  const setFontColor = (v: string) => setFont('color', v);
+  const resetAppearance = () =>
+    clearStyle(
+      'shape',
+      'fillColor',
+      'borderColor',
+      'borderWidth',
+      'lineColor',
+      'lineWidth',
+      'lineTaper'
+    );
+
+  // --- copy a look from one topic to others -----------------------------------
+  let copiedStyle = $state.raw<TopicStyle | null>(null);
+  function copyStyle() {
+    copiedStyle = ($state.snapshot(topic?.style) as TopicStyle | undefined) ?? {};
   }
-  function clearBorder() {
-    if (topic?.style) {
-      delete topic.style.borderColor;
-      markDirty();
-    }
-  }
-  function setBorderWidth(v: number) {
-    if (topic) {
-      styleOf(topic).borderWidth = v;
-      markDirty();
-    }
-  }
-  function setLineColor(v: string) {
-    if (topic) {
-      styleOf(topic).lineColor = v;
-      markDirty();
-    }
-  }
-  function clearLineColor() {
-    if (topic?.style) {
-      delete topic.style.lineColor;
-      markDirty();
-    }
-  }
-  function setLineWidth(v: number) {
-    if (topic) {
-      styleOf(topic).lineWidth = v;
-      markDirty();
-    }
-  }
-  function setFontColor(v: string) {
-    if (topic) {
-      fontOf(topic).color = v;
-      markDirty();
-    }
-  }
-  function clearFontColor() {
-    if (topic?.style?.font) {
-      delete topic.style.font.color;
-      markDirty();
-    }
-  }
-  function resetAppearance() {
-    if (!topic?.style) return;
-    delete topic.style.shape;
-    delete topic.style.fillColor;
-    delete topic.style.borderColor;
-    delete topic.style.borderWidth;
-    delete topic.style.lineColor;
-    delete topic.style.lineWidth;
-    delete topic.style.lineTaper;
-    markDirty();
-  }
-  function toggleBold() {
-    if (!topic) return;
-    const font = fontOf(topic);
-    font.weight = font.weight === 'bold' ? 'normal' : 'bold';
-    markDirty();
-  }
-  function toggleItalic() {
-    if (!topic) return;
-    const font = fontOf(topic);
-    font.style = font.style === 'italic' ? 'normal' : 'italic';
-    markDirty();
-  }
-  function setAlign(a: 'left' | 'center' | 'right') {
-    if (!topic) return;
-    fontOf(topic).align = a;
-    markDirty();
-  }
-  function setDecoration(d: 'none' | 'underline' | 'line-through') {
-    if (!topic) return;
-    const font = fontOf(topic);
-    font.decoration = font.decoration === d ? 'none' : d;
-    markDirty();
-  }
-  function setFontFamily(v: string) {
-    if (topic) {
-      fontOf(topic).family = v || undefined;
-      markDirty();
-    }
-  }
-  function setFontSize(v: number) {
-    if (topic) {
-      fontOf(topic).size = v;
-      markDirty();
-    }
+  function pasteStyle() {
+    // The look travels; a size set by hand belongs to the topic it was set on.
+    const { width: _w, minHeight: _h, ...look } = copiedStyle ?? {};
+    each((t) => {
+      const { width, minHeight } = t.style ?? {};
+      t.style = {
+        ...structuredClone(look),
+        ...(width === undefined ? {} : { width }),
+        ...(minHeight === undefined ? {} : { minHeight })
+      };
+    });
   }
   function insertEmoji(e: string) {
     if (topic) {
@@ -725,14 +676,17 @@
   function hasMarker(id: string) {
     return topic?.markers?.includes(id) ?? false;
   }
+  /**
+   * Set or clear a marker on the selection. Priorities replace each other, and
+   * so do progress steps: a topic is not both priority 1 and 2, or 25% and done.
+   */
   function toggleMarker(id: string) {
-    if (!topic) return;
-    topic.markers ??= [];
-    const arr = topic.markers;
-    const i = arr.indexOf(id);
-    if (i >= 0) arr.splice(i, 1);
-    else arr.push(id);
-    markDirty();
+    const on = !hasMarker(id);
+    const family = /^(priority|task)-/.exec(id)?.[0];
+    each((t) => {
+      const kept = (t.markers ?? []).filter((m) => m !== id && !(family && m.startsWith(family)));
+      t.markers = on ? [...kept, id] : (t.markers ?? []).filter((m) => m !== id);
+    });
   }
   /**
    * Grow a textarea to the text inside it, up to a cap.
@@ -845,7 +799,7 @@
     class:on={(font?.align ?? 'center') === id}
     title={`Align ${id}`}
     aria-label={`Align ${id}`}
-    onclick={() => setAlign(id)}
+    onclick={() => setFont('align', id)}
   >
     <!-- Four ragged lines: the short ones move to show which edge is flush. -->
     <svg viewBox="0 0 14 12" aria-hidden="true">
@@ -1198,6 +1152,11 @@
       </p>
     </div>
   {:else if topic}
+    {#if topics.length > 1}
+      <p class="hint" role="status">
+        Styling {topics.length} topics together. Text, note, link and image are the last one selected.
+      </p>
+    {/if}
     <section>
       {@render sectionHeader('layout', 'Size & wrapping')}
       {#if open.layout}
@@ -1249,9 +1208,10 @@
           <label
             >Shape
             <select
-              value={topic.style?.shape ?? 'rounded'}
-              onchange={(e) => setShape(e.currentTarget.value as TopicShape)}
+              value={topic.style?.shape ?? ''}
+              onchange={(e) => setShape(e.currentTarget.value)}
             >
+              <option value="">Map default</option>
               {#each SHAPES as s (s.id)}<option value={s.id}>{s.label}</option>{/each}
             </select>
           </label>
@@ -1265,7 +1225,7 @@
               value={expand(topic.style?.fillColor)}
               oninput={(e) => setFill(e.currentTarget.value)}
             />
-            <button class="link" onclick={clearFill}>auto</button>
+            <button class="link" onclick={() => clearStyle('fillColor')}>auto</button>
           </div>
 
           <div class="fieldname">Border</div>
@@ -1280,13 +1240,15 @@
             <select
               class="mini"
               value={topic.style?.borderWidth ?? 1.5}
-              onchange={(e) => setBorderWidth(Number(e.currentTarget.value))}
+              onchange={(e) => setStyle('borderWidth', Number(e.currentTarget.value))}
               title="Border width"
               aria-label="Border width"
             >
               {#each BORDER_WIDTHS as w (w)}<option value={w}>{w} px</option>{/each}
             </select>
-            <button class="link" onclick={clearBorder}>auto</button>
+            <button class="link" onclick={() => clearStyle('borderColor', 'borderWidth')}
+              >auto</button
+            >
           </div>
 
           <div class="fieldname">Branch line (to children)</div>
@@ -1300,15 +1262,21 @@
             <select
               class="mini"
               value={topic.style?.lineWidth ?? 2.5}
-              onchange={(e) => setLineWidth(Number(e.currentTarget.value))}
+              onchange={(e) => setStyle('lineWidth', Number(e.currentTarget.value))}
               title="Branch line width"
               aria-label="Branch line width"
             >
               {#each LINE_WIDTHS as w (w)}<option value={w}>{w} px</option>{/each}
             </select>
-            <button class="link" onclick={clearLineColor}>auto</button>
+            <button class="link" onclick={() => clearStyle('lineColor', 'lineWidth')}>auto</button>
           </div>
 
+          <div class="row">
+            <button class="reset col" onclick={copyStyle}>Copy style</button>
+            <button class="reset col" disabled={!copiedStyle} onclick={pasteStyle}
+              >Paste style</button
+            >
+          </div>
           <button class="reset" onclick={resetAppearance}>Reset appearance</button>
         </div>
       {/if}
@@ -1322,18 +1290,20 @@
             <label class="col"
               >Family
               <select
-                value={font?.family ?? 'Inter'}
-                onchange={(e) => setFontFamily(e.currentTarget.value)}
+                value={font?.family ?? ''}
+                onchange={(e) => setFont('family', e.currentTarget.value || undefined)}
               >
+                <option value="">Default</option>
                 {#each FONTS as f (f)}<option value={f}>{f}</option>{/each}
               </select>
             </label>
             <label style="width:64px"
               >Size
               <select
-                value={font?.size ?? 13}
-                onchange={(e) => setFontSize(Number(e.currentTarget.value))}
+                value={font?.size ?? ''}
+                onchange={(e) => setFont('size', Number(e.currentTarget.value) || undefined)}
               >
+                <option value="">Auto</option>
                 {#each FONT_SIZES as s (s)}<option value={s}>{s}</option>{/each}
               </select>
             </label>
@@ -1347,7 +1317,7 @@
               value={expand(topic.style?.font?.color)}
               oninput={(e) => setFontColor(e.currentTarget.value)}
             />
-            <button class="link" onclick={clearFontColor}>auto</button>
+            <button class="link" onclick={() => setFont('color', undefined)}>auto</button>
             <div class="fontbtns">
               <button
                 class="ff bold"
@@ -1355,7 +1325,7 @@
                 title="Bold"
                 aria-label="Bold"
                 aria-pressed={font?.weight === 'bold'}
-                onclick={toggleBold}>B</button
+                onclick={() => toggleFont('weight', 'bold', 'normal')}>B</button
               >
               <button
                 class="ff ital"
@@ -1363,7 +1333,7 @@
                 title="Italic"
                 aria-label="Italic"
                 aria-pressed={font?.style === 'italic'}
-                onclick={toggleItalic}>I</button
+                onclick={() => toggleFont('style', 'italic', 'normal')}>I</button
               >
               <button
                 class="ff und"
@@ -1371,7 +1341,7 @@
                 title="Underline"
                 aria-label="Underline"
                 aria-pressed={font?.decoration === 'underline'}
-                onclick={() => setDecoration('underline')}>U</button
+                onclick={() => toggleFont('decoration', 'underline', 'none')}>U</button
               >
               <button
                 class="ff strike"
@@ -1379,7 +1349,7 @@
                 title="Strikethrough"
                 aria-label="Strikethrough"
                 aria-pressed={font?.decoration === 'line-through'}
-                onclick={() => setDecoration('line-through')}>S</button
+                onclick={() => toggleFont('decoration', 'line-through', 'none')}>S</button
               >
             </div>
           </div>
@@ -1411,7 +1381,30 @@
               </button>
             {/each}
           </div>
-          <div class="fieldname">Progress &amp; symbols</div>
+          <div class="fieldname">Task progress</div>
+          <div class="markers">
+            {#each TASKS as m (m.id)}
+              <button
+                class:on={hasMarker(m.id)}
+                title={m.label}
+                aria-label={m.label}
+                onclick={() => toggleMarker(m.id)}
+              >
+                <svg viewBox="-9 -9 18 18" width="17" height="17" aria-hidden="true">
+                  <circle r="7.5" fill="none" stroke="currentColor" stroke-width="1.6" />
+                  <path
+                    d={taskPath(taskProgress(m.id)!)}
+                    fill={m.id === 'task-done' ? 'none' : 'currentColor'}
+                    stroke={m.id === 'task-done' ? 'currentColor' : 'none'}
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+              </button>
+            {/each}
+          </div>
+          <div class="fieldname">Symbols</div>
           <div class="markers">
             {#each MARKERS as m (m.id)}
               <button class:on={hasMarker(m.id)} title={m.id} onclick={() => toggleMarker(m.id)}
@@ -1919,6 +1912,7 @@
   textarea,
   select,
   input[type='url'],
+  input[type='number'],
   input:not([type]) {
     width: 100%;
     margin-top: 4px;

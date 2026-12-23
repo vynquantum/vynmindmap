@@ -116,6 +116,12 @@ export function findWithParent(
     const found = searchParent(root, id);
     if (found) return found;
   }
+  // A summary's own topic is a root like a floating one: no parent to report.
+  for (const { summaryTopic } of sheet.summaries ?? []) {
+    if (summaryTopic.id === id) return { topic: summaryTopic };
+    const found = searchParent(summaryTopic, id);
+    if (found) return found;
+  }
   return undefined;
 }
 
@@ -193,6 +199,11 @@ export function insertParent(sheet: Sheet, id: string, title: string): Topic {
   const parent = createTopic(title);
   siblings.splice(at, 1, parent);
   parent.children = [found.topic];
+  // The new topic takes the old one's place in any group that enclosed it.
+  for (const group of [...(sheet.boundaries ?? []), ...(sheet.summaries ?? [])]) {
+    if (group.parentId !== found.parent.id) continue;
+    group.childIds = group.childIds.map((c) => (c === id ? parent.id : c));
+  }
   return parent;
 }
 
@@ -218,6 +229,13 @@ export function deleteTopic(sheet: Sheet, id: string): boolean {
   const found = findWithParent(sheet, id);
   if (!found) return false;
   if (!found.parent) {
+    // Deleting a summary's topic removes the summary it labels.
+    const summary = sheet.summaries?.find((s) => s.summaryTopic.id === id);
+    if (summary) {
+      removeSummary(sheet, summary.id);
+      pruneDanglingConnectors(sheet);
+      return true;
+    }
     // A floating root can be removed; the central root cannot.
     const floats = sheet.floatingTopics ?? [];
     const idx = floats.findIndex((t) => t.id === id);
@@ -273,6 +291,7 @@ export function moveTopic(sheet: Sheet, id: string, newParentId: string, index?:
   const siblings = target.children;
   const at = index === undefined ? siblings.length : Math.max(0, Math.min(index, siblings.length));
   siblings.splice(at, 0, node.topic);
+  pruneDanglingConnectors(sheet);
 }
 
 /**
@@ -288,10 +307,6 @@ export function detachTopic(sheet: Sheet, id: string, position: { x: number; y: 
   node.topic.position = { ...position };
   sheet.floatingTopics ??= [];
   sheet.floatingTopics.push(node.topic);
-  // Boundaries/summaries listing this topic as a direct child are no longer
-  // valid (it left that sibling range), even though the id still resolves.
-  if (sheet.boundaries) sheet.boundaries = sheet.boundaries.filter((b) => !b.childIds.includes(id));
-  if (sheet.summaries) sheet.summaries = sheet.summaries.filter((s) => !s.childIds.includes(id));
   pruneDanglingConnectors(sheet);
   return node.topic;
 }
@@ -414,16 +429,17 @@ export function pruneDanglingConnectors(sheet: Sheet): void {
   if (sheet.relationships) {
     sheet.relationships = sheet.relationships.filter((r) => ids.has(r.end1Id) && ids.has(r.end2Id));
   }
-  if (sheet.boundaries) {
-    sheet.boundaries = sheet.boundaries.filter(
-      (b) => ids.has(b.parentId) && b.childIds.every((c) => ids.has(c))
-    );
-  }
-  if (sheet.summaries) {
-    sheet.summaries = sheet.summaries.filter(
-      (s) => ids.has(s.parentId) && s.childIds.every((c) => ids.has(c))
-    );
-  }
+  // A boundary or summary shrinks to the members it still has, and goes only
+  // when none are left. "Member" means still a child of the group's own parent:
+  // a topic moved to another branch has left it, though its id still resolves.
+  const stillGroups = (group: Boundary | Summary): boolean => {
+    const children = findTopic(sheet, group.parentId)?.children ?? [];
+    const kept = group.childIds.filter((c) => children.some((t) => t.id === c));
+    if (kept.length < group.childIds.length) group.childIds = kept;
+    return kept.length > 0;
+  };
+  if (sheet.boundaries) sheet.boundaries = sheet.boundaries.filter(stillGroups);
+  if (sheet.summaries) sheet.summaries = sheet.summaries.filter(stillGroups);
 }
 
 // ---------------------------------------------------------------------------

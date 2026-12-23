@@ -2,11 +2,11 @@
  * Starter maps for the welcome screen.
  *
  * A blank canvas is the hardest way to start a map, so the common shapes ship
- * with the app. They are written as Markdown — the same lane the CLI and the AI
+ * with the app — each in the chart type that suits it, not a mind map every time. They are written as Markdown — the same lane the CLI and the AI
  * tools use — so adding one is editing a string, not building topics by hand.
  */
 
-import { markdownToWorkbook, type Workbook } from '../../../src/index.js';
+import { markdownToWorkbook, type StructureId, type Workbook } from '../../../src/index.js';
 
 export interface Template {
   id: string;
@@ -24,19 +24,20 @@ export const TEMPLATES: Template[] = [
     markdown: `---
 title: Meeting notes
 structure: map.balanced
+theme: classic
 ---
 
 # Meeting notes
-
-## Attendees
-
-- Someone
-- Someone else
 
 ## Agenda
 
 - First item
 - Second item
+
+## Attendees
+
+- Someone
+- Someone else
 
 ## Decisions
 
@@ -44,7 +45,8 @@ structure: map.balanced
 
 ## Action items
 
-- Who does what, by when
+- [ ] Who does what, by when
+- [ ] The next one
 
 ## Parking lot
 
@@ -58,6 +60,7 @@ structure: map.balanced
     markdown: `---
 title: Project plan
 structure: map.balanced
+theme: ocean
 ---
 
 # Project plan
@@ -79,11 +82,145 @@ The one sentence this project is for.
 
 ## Risks
 
-- What could go wrong, and the answer to it
+- What could go wrong
+  - The answer to it
 
 ## Team
 
 - Who owns which part
+`
+  },
+  {
+    id: 'weekly',
+    title: 'Weekly planner',
+    note: 'a column a day, with tasks to tick off',
+    markdown: `---
+title: Weekly planner
+structure: matrix
+theme: forest
+---
+
+# This week
+
+## Monday
+
+- [ ] The one thing that matters most
+- [ ] Something small
+
+## Tuesday
+
+- [ ] Task
+
+## Wednesday
+
+- [ ] Task
+
+## Thursday
+
+- [ ] Task
+
+## Friday
+
+- [ ] Task
+- [ ] Look back, plan next week
+`
+  },
+  {
+    id: 'brainstorm',
+    title: 'Brainstorm',
+    note: 'who · what · why · when · where · how',
+    markdown: `---
+title: Brainstorm
+structure: map.balanced
+theme: sunset
+settings: {"branchStyle":"curve","defaultShape":"capsule"}
+---
+
+# The idea
+
+## Why
+
+- The problem it solves
+
+## Who
+
+- Who it is for
+
+## What
+
+- What it does
+
+## How
+
+- The first step
+
+## When
+
+- By when
+
+## Where
+
+- Where it happens
+`
+  },
+  {
+    id: 'okr',
+    title: 'Goals & key results',
+    note: 'objectives, each with results to measure',
+    markdown: `---
+title: Goals & key results
+structure: logic.right
+theme: ocean
+---
+
+# This quarter
+
+## Objective one
+
+What will be true when this works?
+
+- Key result — from X to Y
+- Key result — from X to Y
+
+## Objective two
+
+- Key result — from X to Y
+- Key result — from X to Y
+
+## Objective three
+
+- Key result — from X to Y
+`
+  },
+  {
+    id: 'roadmap',
+    title: 'Roadmap',
+    note: 'milestones along a timeline',
+    markdown: `---
+title: Roadmap
+structure: timeline.h
+theme: ocean
+---
+
+# Roadmap
+
+## Q1 — Foundations
+
+- What ships
+- What it unlocks
+
+## Q2 — First release
+
+- What ships
+
+## Q3 — Growth
+
+- What ships
+- What we learn
+
+## Q4 — Scale
+
+- What ships
 `
   },
   {
@@ -92,7 +229,8 @@ The one sentence this project is for.
     note: 'went well · to fix · actions',
     markdown: `---
 title: Retrospective
-structure: map.balanced
+structure: matrix
+theme: classic
 ---
 
 # Retrospective
@@ -111,7 +249,7 @@ structure: map.balanced
 
 ## Actions
 
-- One owner each, or it doesn't happen
+- [ ] One owner each, or it doesn't happen
 `
   },
   {
@@ -121,6 +259,7 @@ structure: map.balanced
     markdown: `---
 title: Decision
 structure: org.down
+theme: earth
 ---
 
 # The decision to make
@@ -150,7 +289,8 @@ Why this one, so the reasoning survives the meeting.
     note: 'strengths · weaknesses · opportunities · threats',
     markdown: `---
 title: SWOT
-structure: map.balanced
+structure: grid
+theme: classic
 ---
 
 # SWOT
@@ -173,12 +313,79 @@ structure: map.balanced
 `
   },
   {
+    id: 'rootcause',
+    title: 'Root cause',
+    note: 'a fishbone from causes to the problem',
+    markdown: `---
+title: Root cause
+structure: fishbone.right
+theme: berry
+---
+
+# The problem
+
+## People
+
+- Cause
+  - Why?
+
+## Process
+
+- Cause
+  - Why?
+
+## Tools
+
+- Cause
+
+## Materials
+
+- Cause
+
+## Environment
+
+- Cause
+
+## Measurement
+
+- Cause
+`
+  },
+  {
+    id: 'orgchart',
+    title: 'Org chart',
+    note: 'teams and who leads them',
+    markdown: `---
+title: Org chart
+structure: org.down
+theme: obsidian
+---
+
+# Name — Lead
+
+## Product
+
+- Name — role
+- Name — role
+
+## Engineering
+
+- Name — role
+- Name — role
+
+## Operations
+
+- Name — role
+`
+  },
+  {
     id: 'study',
     title: 'Study notes',
     note: 'concepts · definitions · questions',
     markdown: `---
 title: Study notes
 structure: tree.right
+theme: forest
 ---
 
 # Subject
@@ -203,6 +410,10 @@ structure: tree.right
 `
   }
 ];
+
+/** The chart a template opens as, for the drawing on its card. */
+export const templateStructure = (t: Template): StructureId =>
+  (/^structure: (\S+)$/m.exec(t.markdown)?.[1] ?? 'map.balanced') as StructureId;
 
 /** Build a fresh workbook from a template id, or null if there is no such id. */
 export function templateWorkbook(id: string): Workbook | null {

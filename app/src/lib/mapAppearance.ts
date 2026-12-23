@@ -19,6 +19,13 @@ export const COLOR_THEMES = [
     ]
   },
   {
+    // The VynQuantum house colours (BRAND.md): an obsidian root, gold branches.
+    id: 'obsidian',
+    label: 'Obsidian & Gold',
+    root: '#0b0a0f',
+    palette: ['#b07a1e', '#7c5305', '#d9a441', '#8a6d3b', '#5c5346', '#a8622a']
+  },
+  {
     id: 'ocean',
     label: 'Ocean',
     root: '#075985',
@@ -41,6 +48,18 @@ export const COLOR_THEMES = [
     label: 'Lavender',
     root: '#5b21b6',
     palette: ['#7c3aed', '#8b5cf6', '#a855f7', '#c084fc', '#6366f1', '#4f46e5']
+  },
+  {
+    id: 'earth',
+    label: 'Earth',
+    root: '#4a3728',
+    palette: ['#b5533c', '#c08a3e', '#7d8a4b', '#5b7f73', '#8c6a56', '#a3473f']
+  },
+  {
+    id: 'berry',
+    label: 'Berry',
+    root: '#701a4b',
+    palette: ['#be185d', '#9f1239', '#c2410c', '#a21caf', '#0f766e', '#b45309']
   },
   {
     id: 'monochrome',

@@ -12,8 +12,9 @@ struct OpenedFile(Mutex<Option<String>>);
 
 /// Read raw bytes from an absolute path (chosen via the native open dialog).
 #[tauri::command]
-fn read_file_bytes(path: String) -> Result<Vec<u8>, String> {
-    std::fs::read(&path).map_err(|e| e.to_string())
+fn read_file_bytes(path: String) -> Result<tauri::ipc::Response, String> {
+    // `Response` crosses as raw bytes; a `Vec<u8>` would go as a JSON number list.
+    std::fs::read(&path).map(tauri::ipc::Response::new).map_err(|e| e.to_string())
 }
 
 /// Write raw bytes to an absolute path (chosen via the native save dialog).
@@ -23,14 +24,33 @@ fn read_file_bytes(path: String) -> Result<Vec<u8>, String> {
 /// `.vmm` behind. `std::fs::rename` replaces an existing destination on both
 /// Unix and Windows when source and target share a filesystem — guaranteed
 /// here because the temp file sits next to the target.
+///
+/// The request body is raw bytes: the path's length (u32, little endian), the
+/// path in UTF-8, then the file contents.
 #[tauri::command]
-fn write_file_bytes(path: String, contents: Vec<u8>) -> Result<(), String> {
+fn write_file_bytes(request: tauri::ipc::Request) -> Result<(), String> {
+    let body: std::borrow::Cow<[u8]> = match request.body() {
+        tauri::ipc::InvokeBody::Raw(bytes) => bytes.into(),
+        // Where the webview's raw channel is unavailable, Tauri falls back to JSON.
+        tauri::ipc::InvokeBody::Json(v) => {
+            serde_json::from_value::<Vec<u8>>(v.clone()).map_err(|e| e.to_string())?.into()
+        }
+    };
+    let (path, contents) = split_write_body(&body).ok_or("malformed write request")?;
+
     let tmp = format!("{path}.tmp-{}", std::process::id());
-    std::fs::write(&tmp, &contents).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &path).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp); // best-effort cleanup
-        e.to_string()
-    })
+    std::fs::write(&tmp, contents)
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&tmp); // best-effort cleanup
+            e.to_string()
+        })
+}
+
+fn split_write_body(body: &[u8]) -> Option<(&str, &[u8])> {
+    let len = u32::from_le_bytes(body.get(..4)?.try_into().ok()?) as usize;
+    let rest = &body[4..];
+    Some((std::str::from_utf8(rest.get(..len)?).ok()?, &rest[len..]))
 }
 
 /// Last-modified time of a file in milliseconds since the Unix epoch. Used by
@@ -52,14 +72,18 @@ fn vmm_from_args() -> Option<String> {
         .find(|a| a.to_lowercase().ends_with(".vmm") && std::path::Path::new(a).is_file())
 }
 
-/// Open a URL (e.g. the GitHub release page) in the user's default browser.
+/// Open a web or mail link in the user's default app. The URL can come from a
+/// map somebody else made, so it is never handed to a shell: on Windows
+/// `cmd /C start` would run whatever follows an `&` in it.
 #[tauri::command]
 fn open_external(url: String) -> Result<(), String> {
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return Err("refused to open non-http url".into());
+    if !["https://", "http://", "mailto:"].iter().any(|s| url.starts_with(s)) {
+        return Err("refused to open a link that is not web or mail".into());
     }
     #[cfg(target_os = "windows")]
-    let res = std::process::Command::new("cmd").args(["/C", "start", "", &url]).spawn();
+    let res = std::process::Command::new("rundll32")
+        .args(["url.dll,FileProtocolHandler", &url])
+        .spawn();
     #[cfg(target_os = "macos")]
     let res = std::process::Command::new("open").arg(&url).spawn();
     #[cfg(target_os = "linux")]
@@ -163,4 +187,20 @@ pub fn run() {
         }
         let _ = (app, &event);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_write_body;
+
+    #[test]
+    fn write_body_splits_into_path_and_contents() {
+        let path = "/tmp/día.vmm";
+        let mut body = (path.len() as u32).to_le_bytes().to_vec();
+        body.extend_from_slice(path.as_bytes());
+        body.extend_from_slice(&[0, 255, 7]);
+        assert_eq!(split_write_body(&body), Some((path, &[0u8, 255, 7][..])));
+        assert_eq!(split_write_body(&[9, 0, 0, 0, b'x']), None);
+        assert_eq!(split_write_body(&[1]), None);
+    }
 }

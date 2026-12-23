@@ -10,6 +10,17 @@
 import { invoke } from '@tauri-apps/api/core';
 
 const VMM_FILTER = [{ name: 'VynMindMap mind map', extensions: ['vmm'] }];
+/** Everything the app can read: its own maps, plus outlines and other apps' maps. */
+const OPEN_FILTER = [
+  { name: 'Mind maps and outlines', extensions: ['vmm', 'md', 'markdown', 'txt', 'opml', 'xmind'] }
+];
+
+const IS_MAC = typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.platform);
+
+/** A shortcut as this computer's keyboard prints it: `Ctrl+Shift+S` → `⌘⇧S` on a Mac. */
+export function keys(label: string): string {
+  return IS_MAC ? label.replace(/Ctrl\+/g, '⌘').replace(/Shift\+/g, '⇧') : label;
+}
 
 export function isTauri(): boolean {
   return typeof (globalThis as Record<string, unknown>).__TAURI_INTERNALS__ !== 'undefined';
@@ -28,7 +39,7 @@ export async function nativeSaveDialog(defaultName: string): Promise<string | nu
 
 export async function nativeOpenDialog(): Promise<string | null> {
   const { open } = await import('@tauri-apps/plugin-dialog');
-  const res = await open({ multiple: false, directory: false, filters: VMM_FILTER });
+  const res = await open({ multiple: false, directory: false, filters: OPEN_FILTER });
   return typeof res === 'string' ? res : null;
 }
 
@@ -38,23 +49,24 @@ export async function nativeOpenManyDialog(): Promise<string[]> {
   const res = await open({
     multiple: true,
     directory: false,
-    filters: [
-      {
-        name: 'Mind maps and outlines',
-        extensions: ['vmm', 'md', 'markdown', 'opml', 'xmind']
-      }
-    ]
+    filters: OPEN_FILTER
   });
   return Array.isArray(res) ? res : res ? [res] : [];
 }
 
 export async function nativeWrite(path: string, bytes: Uint8Array): Promise<void> {
-  await invoke('write_file_bytes', { path, contents: Array.from(bytes) });
+  // Raw bytes, not a JSON array of numbers: a map with photos in it is megabytes.
+  // One raw body has no room for a second argument, so the path leads it.
+  const name = new TextEncoder().encode(path);
+  const body = new Uint8Array(4 + name.length + bytes.length);
+  new DataView(body.buffer).setUint32(0, name.length, true);
+  body.set(name, 4);
+  body.set(bytes, 4 + name.length);
+  await invoke('write_file_bytes', body);
 }
 
 export async function nativeRead(path: string): Promise<Uint8Array> {
-  const arr = await invoke<number[]>('read_file_bytes', { path });
-  return new Uint8Array(arr);
+  return new Uint8Array(await invoke<ArrayBuffer>('read_file_bytes', { path }));
 }
 
 /**
@@ -81,6 +93,33 @@ export async function onOpenFile(cb: (path: string) => void): Promise<() => void
   return listen<string>('open-file', (e) => cb(e.payload));
 }
 
+/**
+ * Ask before the app window closes; `allow` resolving to false keeps it open.
+ * The webview's own `beforeunload` never fires for a native window.
+ */
+export async function onWindowClose(allow: () => Promise<boolean>): Promise<void> {
+  const { getCurrentWindow } = await import('@tauri-apps/api/window');
+  await getCurrentWindow().onCloseRequested(async (e) => {
+    if (!(await allow())) e.preventDefault();
+  });
+}
+
+/**
+ * Hand the user an exported file. The browser downloads it; the native webview
+ * has no downloads (it cancels them silently), so there it is a save dialog.
+ */
+export async function exportFile(name: string, bytes: Uint8Array): Promise<void> {
+  const safe = name.replace(/[\\/:*?"<>|]/g, '-');
+  if (!isTauri()) return browserDownload(safe, bytes);
+  const { save } = await import('@tauri-apps/plugin-dialog');
+  const ext = safe.slice(safe.lastIndexOf('.') + 1);
+  const path = await save({
+    defaultPath: safe,
+    filters: [{ name: ext.toUpperCase(), extensions: [ext] }]
+  });
+  if (path) await nativeWrite(path, bytes);
+}
+
 export interface DroppedFile {
   name: string;
   bytes: Uint8Array;
@@ -96,7 +135,9 @@ export interface DroppedFile {
  * the file contents. `onHover` drives the drop overlay. Returns an unsubscribe.
  */
 export function onFileDrop(
-  onDrop: (files: DroppedFile[]) => void,
+  /** `at` is where they landed, native only: in a browser the target element
+   * gets the drop event itself. */
+  onDrop: (files: DroppedFile[], at?: { x: number; y: number }) => void,
   onHover: (over: boolean) => void = () => {}
 ): () => void {
   if (isTauri()) {
@@ -107,14 +148,20 @@ export function onFileDrop(
         if (e.payload.type === 'enter' || e.payload.type === 'over') return onHover(true);
         if (e.payload.type === 'leave') return onHover(false);
         onHover(false);
+        const at = e.payload.position;
+        // Named physical, but only Windows reports it in physical pixels.
+        const k = /win/i.test(navigator.platform) ? devicePixelRatio : 1;
+        const read = await Promise.allSettled(
+          e.payload.paths.map(async (p) => ({
+            name: basename(p),
+            bytes: await nativeRead(p),
+            path: p
+          }))
+        );
+        // A folder, or a file we may not read, is skipped rather than sinking the rest.
         onDrop(
-          await Promise.all(
-            e.payload.paths.map(async (p) => ({
-              name: basename(p),
-              bytes: await nativeRead(p),
-              path: p
-            }))
-          )
+          read.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : [])),
+          { x: at.x / k, y: at.y / k }
         );
       });
       if (cancelled) un();
@@ -270,6 +317,12 @@ interface PickerWindow {
 const VMM_PICKER_TYPES = [
   { description: 'VynMindMap mind map', accept: { 'application/octet-stream': ['.vmm'] } }
 ];
+const OPEN_PICKER_TYPES = [
+  {
+    description: 'Mind maps and outlines',
+    accept: { 'application/octet-stream': OPEN_FILTER[0]!.extensions.map((e) => `.${e}`) }
+  }
+];
 
 export function hasFilePicker(): boolean {
   return typeof (window as unknown as PickerWindow).showSaveFilePicker === 'function';
@@ -296,7 +349,7 @@ export async function browserOpenPicker(): Promise<FsFileHandle | null> {
   try {
     const [handle] = await (window as unknown as PickerWindow).showOpenFilePicker!({
       multiple: false,
-      types: VMM_PICKER_TYPES
+      types: OPEN_PICKER_TYPES
     });
     return handle ?? null;
   } catch (e) {
@@ -343,7 +396,9 @@ export function browserDownload(name: string, bytes: Uint8Array): void {
   a.href = url;
   a.download = name;
   a.click();
-  URL.revokeObjectURL(url);
+  // Some browsers start the download after the click returns; revoking at once
+  // would pull the file out from under it.
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
 export async function openPresenterWindow(): Promise<void> {

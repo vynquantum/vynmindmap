@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import type { Workbook, Sheet, Topic } from '../../src/index.js';
+  import type { ReadResult, Workbook, Sheet, Topic, VmmDocument } from '../../src/index.js';
   import {
     createWorkbook,
     writeVmm,
@@ -10,9 +10,8 @@
     addSheet,
     mergeDocuments,
     newDocument,
-    readVmm
+    sheetToOpml
   } from '../../src/index.js';
-  import { readVmmFromFile, readVmmFromUrl } from './lib/loadVmm.js';
   import {
     isTauri,
     basename,
@@ -25,6 +24,9 @@
     getOpenedFile,
     onOpenFile,
     onFileDrop,
+    onWindowClose,
+    exportFile,
+    keys,
     hasFilePicker,
     hasOpenPicker,
     browserSavePicker,
@@ -45,13 +47,17 @@
     removeRecent,
     type RecentEntry
   } from './lib/recents.js';
+  import { saveDraft, loadDraft, clearDraft, type Draft } from './lib/draft.js';
+  import { mimeForPath } from './lib/images.js';
+  import { modalOpen } from './lib/a11y.js';
   import MindMapView from './lib/MindMapView.svelte';
   import Inspector from './lib/Inspector.svelte';
   import OutlinePanel from './lib/OutlinePanel.svelte';
   import ConfirmHost from './lib/ConfirmHost.svelte';
   import ShortcutsDialog from './lib/ShortcutsDialog.svelte';
-  import { confirmDialog } from './lib/confirm.svelte.js';
-  import { TEMPLATES, templateWorkbook } from './lib/templates.js';
+  import { confirmDialog, confirmStore } from './lib/confirm.svelte.js';
+  import { TEMPLATES, templateStructure, templateWorkbook } from './lib/templates.js';
+  import { STRUCTURE_PREVIEWS } from './lib/structurePreviews.js';
   import Icon from './lib/Icon.svelte';
   import iconUrl from '../../app-icon.png';
   import markUrl from './logo-mark.png';
@@ -78,6 +84,7 @@
   let directWriteBlocked = false;
   let activeSheet = $state(0);
   let dirty = $state(false);
+  let created = ''; // when this map was first made; carried through every save
   let error = $state<string>('');
   let warning = $state<string>('');
   let view = $state<MindMapView | null>(null);
@@ -99,6 +106,8 @@
   }
 
   function resetHistory() {
+    clearTimeout(snapTimer);
+    snapTimer = undefined;
     history = workbook ? [snapshotStr()] : [];
     histIndex = workbook ? 0 : -1;
     histLen = history.length;
@@ -119,8 +128,31 @@
     return { update: show };
   }
 
+  // Counts edits, so a save can tell whether the map moved on while it was
+  // being written. `docId` does the same for the map itself being replaced.
+  let revision = 0;
+  let docId = 0;
+
+  let snapTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /**
+   * Record an edit. The snapshot itself is taken a moment later: copying the
+   * whole workbook is the slow part of an edit on a big map, and doing it here
+   * would make every keystroke and drop wait for it. Anything that reads the
+   * history calls `flushSnapshot` first.
+   */
   function markDirty() {
     dirty = true;
+    revision++;
+    clearTimeout(snapTimer);
+    snapTimer = setTimeout(flushSnapshot, 150);
+    scheduleAutosave();
+  }
+
+  function flushSnapshot() {
+    if (snapTimer === undefined) return;
+    clearTimeout(snapTimer);
+    snapTimer = undefined;
     if (!workbook) return;
     const snap = snapshotStr();
     const now = Date.now();
@@ -137,7 +169,7 @@
     }
     histLen = history.length;
     lastPush = now;
-    scheduleAutosave();
+    scheduleDraft();
   }
 
   function restore(index: number) {
@@ -146,15 +178,83 @@
     workbook = JSON.parse(snap) as Workbook;
     histIndex = index;
     activeSheet = Math.min(activeSheet, workbook.sheets.length - 1);
-    selectedId = null;
+    // Keep the selection while the topic is still there: undoing a colour
+    // shouldn't also close the panel you were picking it in.
+    if (selectedId && !findTopic(workbook.sheets[activeSheet]!, selectedId)) selectedId = null;
     dirty = true;
+    revision++;
     scheduleAutosave();
+    scheduleDraft();
   }
   function undo() {
+    flushSnapshot();
     if (canUndo) restore(histIndex - 1);
   }
   function redo() {
+    flushSnapshot();
     if (canRedo) restore(histIndex + 1);
+  }
+
+  // --- crash recovery --------------------------------------------------------
+  let draft = $state.raw<Draft | null>(null); // found at startup, offered on the welcome screen
+  let draftTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /**
+   * Keep a copy of the unsaved map, at most every couple of seconds.
+   * ponytail: one slot, so nothing is kept while an older copy still waits for
+   * an answer; key the store by map if that ever proves too little.
+   */
+  function scheduleDraft() {
+    if (draft) return;
+    draftTimer ??= setTimeout(() => {
+      draftTimer = undefined;
+      const content = history[histIndex];
+      if (!dirty || !content) return;
+      void saveDraft({
+        when: Date.now(),
+        fileName,
+        path: currentPath,
+        handle: fileHandle,
+        content,
+        resources: $state.snapshot(resources) as Record<string, Uint8Array>
+      });
+    }, 2000);
+  }
+
+  /** The open map is safe on disk, or the user let it go. */
+  function dropDraft() {
+    clearTimeout(draftTimer);
+    draftTimer = undefined;
+    if (!draft) void clearDraft(); // an unanswered copy belongs to another map
+  }
+
+  function dismissDraft() {
+    draft = null;
+    dropDraft();
+    if (dirty) scheduleDraft();
+  }
+
+  async function recoverDraft(d: Draft) {
+    if (!(await okToDiscard())) return;
+    draft = null;
+    adopt(JSON.parse(d.content) as Workbook, d.resources, d.fileName, d.path, d.handle);
+    dirty = true;
+    startWatch();
+    queueFit();
+  }
+
+  /** True when the open map can be let go: nothing unsaved, or the user agrees. */
+  async function okToDiscard(): Promise<boolean> {
+    if (!workbook || !dirty) return true;
+    const ok = await confirmDialog({
+      title: 'Discard unsaved changes?',
+      message: `“${fileName}” has changes that haven't been saved. They will be lost.`,
+      confirmLabel: 'Discard changes',
+      cancelLabel: 'Keep editing',
+      danger: true
+    });
+    if (ok) dropDraft();
+    return ok;
   }
 
   // --- preferences (persisted) ----------------------------------------------
@@ -169,7 +269,6 @@
     localStorage.setItem('vynmm.outline', showOutline ? '1' : '0');
   });
 
-  // Inspector (right sidebar) visibility — defaults to open on first run, then
   // Inspector (right sidebar) visibility — defaults to open on first run, then
   // remembers the user's choice so it stays out of the way once collapsed.
   let showInspector = $state(localStorage.getItem('vynmm.inspector') !== '0');
@@ -397,7 +496,7 @@
           return;
         }
 
-        if (e.key === 'PageDown' || e.key === 'ArrowRight' || e.key === 'Space') {
+        if (e.key === 'PageDown' || e.key === 'ArrowRight' || e.key === ' ') {
           e.preventDefault();
           bc?.postMessage({ action: 'next' });
         } else if (e.key === 'PageUp' || e.key === 'ArrowLeft') {
@@ -470,7 +569,8 @@
     if (!currentPath && !fileHandle) return; // nowhere to save silently yet
     clearTimeout(autosaveTimer);
     autosaveTimer = setTimeout(() => {
-      if (dirty && workbook) save(false, true);
+      // Never over someone else's edits: the banner has to be answered first.
+      if (dirty && workbook && !extChange) save(false, true);
     }, 1200);
   }
 
@@ -503,15 +603,17 @@
       if (watchedPath === path) lastMtime = m;
     });
     watchTimer = setInterval(async () => {
-      if (watchedPath !== path) return;
+      if (watchedPath !== path || saving) return;
       const m = await nativeModifiedMs(path);
+      // Re-checked after the wait: our own save may have started or finished.
+      if (watchedPath !== path || saving) return;
       if (m === null || lastMtime === null || m <= lastMtime) return;
       lastMtime = m;
       if (dirty) {
         extChange = true;
         return;
       } // don't clobber unsaved edits
-      await openNativePath(path); // clean → just pick up the external changes
+      await openNativePath(path, true); // clean → just pick up the external changes
     }, 2000);
   }
 
@@ -530,31 +632,30 @@
   }
 
   async function openRecent(r: RecentEntry) {
-    error = '';
-    try {
-      if (r.kind === 'path' && r.path) {
-        const bytes = await nativeRead(r.path);
-        await load(async () => readVmm(bytes), basename(r.path!), r.path);
-      } else if (r.kind === 'handle' && r.handle) {
-        const h = r.handle;
-        // Ask for readwrite up front (we're inside the click gesture) so later
-        // saves are silent; settle for read-only if the user declines.
-        if (
-          h.requestPermission &&
-          (await h.requestPermission({ mode: 'readwrite' })) !== 'granted'
-        ) {
-          if ((await h.requestPermission({ mode: 'read' })) !== 'granted') {
+    if (!(await okToDiscard())) return;
+    let ok = false;
+    if (r.kind === 'path' && r.path) {
+      ok = await openNativePath(r.path);
+    } else if (r.kind === 'handle' && r.handle) {
+      const h = r.handle;
+      ok = await load(
+        r.name,
+        async () => {
+          // Ask for readwrite up front (we're inside the click gesture) so later
+          // saves are silent; settle for read-only if the user declines.
+          if (
+            h.requestPermission &&
+            (await h.requestPermission({ mode: 'readwrite' })) !== 'granted' &&
+            (await h.requestPermission({ mode: 'read' })) !== 'granted'
+          ) {
             throw new Error('permission denied');
           }
-        }
-        const file = await h.getFile();
-        await load(() => readVmmFromFile(file), file.name, null, h);
-      }
-    } catch (e) {
-      error = `Open failed: ${(e as Error).message}`;
-      await removeRecent(r);
-      refreshRecents();
+          return fileBytes(await h.getFile());
+        },
+        { handle: h }
+      );
     }
+    if (!ok) dropRecent(r);
   }
 
   async function dropRecent(r: RecentEntry) {
@@ -592,148 +693,141 @@
     sheet && selectedId ? (findTopic(sheet, selectedId) ?? null) : null
   );
 
+  let selection = $state<string[]>([]);
+  const selectedTopics = $derived(
+    sheet ? selection.flatMap((id) => findTopic(sheet, id) ?? []) : []
+  );
+
   let fileInput = $state<HTMLInputElement>();
 
   async function onPick(e: Event) {
-    const f = (e.target as HTMLInputElement).files?.[0];
-    if (!f) return;
-    await load(() => readVmmFromFile(f), f.name);
+    const input = e.target as HTMLInputElement;
+    const f = input.files?.[0];
+    input.value = ''; // let the same file be picked again
+    if (f) await load(f.name, () => fileBytes(f));
   }
 
   async function loadExample(name: string) {
-    await load(() => readVmmFromUrl(`/${name}`), name);
+    if (!(await okToDiscard())) return;
+    await load(name, async () => {
+      const res = await fetch(`/${name}`);
+      if (!res.ok) throw new Error(`${name} is not available (${res.status})`);
+      return new Uint8Array(await res.arrayBuffer());
+    });
   }
 
-  async function load(
-    fn: () => Promise<{
-      workbook: Workbook;
-      resources: Record<string, Uint8Array>;
-      newerMinor: boolean;
-      migrated: boolean;
-    }>,
-    name: string,
+  const IMPORTABLE = /\.(md|markdown|txt|opml|xmind)$/i;
+  const fileBytes = async (f: File) => new Uint8Array(await f.arrayBuffer());
+
+  /** Make a workbook the open map, clean and with a history of its own. */
+  function adopt(
+    wb: Workbook | null,
+    res: Record<string, Uint8Array> = {},
+    name = '',
     path: string | null = null,
     handle: FsFileHandle | null = null
   ) {
-    error = '';
-    warning = '';
-    try {
-      const res = await fn();
-      workbook = res.workbook;
-      resources = res.resources ?? {};
-      fileName = name;
-      currentPath = path;
-      fileHandle = handle;
-      activeSheet = 0;
-      selectedId = null;
-      dirty = false;
-      extChange = false;
-      resetHistory();
-      if (res.newerMinor)
-        warning = 'Opened a file from a newer minor format version (loaded leniently).';
-      if (res.migrated) warning = 'File was migrated from an older format version.';
-      queueFit();
-      // Remember where this map lives (recents + external-change watch).
-      if (path) {
-        addRecentPath(path, name).then(refreshRecents);
-        startWatch();
-      } else {
-        stopWatch();
-        if (handle) addRecentHandle(handle, name).then(refreshRecents);
-      }
-    } catch (err) {
-      workbook = null;
-      error = (err as Error).message;
-    }
-  }
-
-  /** Start an unsaved map: blank by default, or the workbook of a template. */
-  function newMap(wb: Workbook = createWorkbook('Central Topic'), name = 'untitled.vmm') {
+    docId++;
+    clearTimeout(autosaveTimer);
     error = '';
     warning = '';
     workbook = wb;
-    resources = {};
+    resources = res;
     fileName = name;
-    currentPath = null;
-    fileHandle = null;
+    currentPath = path;
+    fileHandle = handle;
+    created = new Date().toISOString();
     activeSheet = 0;
     selectedId = null;
     dirty = false;
-    stopWatch();
+    extChange = false;
     resetHistory();
+  }
+
+  /**
+   * Open any file the app can read, picked by extension. A map from another
+   * format opens as a new, unsaved document: Save must ask where to put it
+   * rather than write a .vmm over somebody's outline.
+   *
+   * The current map is replaced only once the new one has been read, so a file
+   * that won't open costs nothing. `reload` is the same file read again after
+   * an outside edit, which keeps the tab, selection and view where they were.
+   */
+  async function load(
+    name: string,
+    read: () => Promise<Uint8Array>,
+    at: { path?: string | null; handle?: FsFileHandle | null; reload?: boolean } = {}
+  ): Promise<boolean> {
+    let doc: VmmDocument & Partial<ReadResult>;
+    try {
+      doc = documentFromFile(name, await read());
+    } catch (err) {
+      error = `Couldn't open ${name}: ${(err as Error).message}`;
+      return false;
+    }
+    const imported = IMPORTABLE.test(name);
+    const path = imported ? null : (at.path ?? null);
+    const handle = imported ? null : (at.handle ?? null);
+    const [tab, selected] = [activeSheet, selectedId];
+    adopt(doc.workbook, doc.resources, name.replace(IMPORTABLE, '.vmm'), path, handle);
+    created = doc.manifest.created;
+    dirty = imported;
+    if (at.reload) {
+      activeSheet = Math.min(tab, doc.workbook.sheets.length - 1);
+      if (selected && findTopic(doc.workbook.sheets[activeSheet]!, selected)) selectedId = selected;
+    } else {
+      queueFit();
+    }
+    if (doc.newerMinor)
+      warning = 'Opened a file from a newer minor format version (loaded leniently).';
+    if (doc.migrated) warning = 'File was migrated from an older format version.';
+    // Remember where this map lives (recents + external-change watch).
+    startWatch();
+    if (path) addRecentPath(path, name).then(refreshRecents);
+    else if (handle) addRecentHandle(handle, name).then(refreshRecents);
+    return true;
+  }
+
+  /** Start an unsaved map: blank by default, or the workbook of a template. */
+  async function newMap(wb: Workbook = createWorkbook('Central Topic'), name = 'untitled.vmm') {
+    if (!(await okToDiscard())) return;
+    adopt(wb, {}, name);
+    stopWatch();
     queueFit();
   }
 
   // Close the current map and return to the welcome screen. Warns if there are
   // unsaved changes.
   async function closeMap() {
-    if (!workbook) return;
-    if (
-      dirty &&
-      !(await confirmDialog({
-        title: 'Close this map?',
-        message: 'You have unsaved changes. Closing will discard them.',
-        confirmLabel: 'Close without saving',
-        danger: true
-      }))
-    )
-      return;
-    error = '';
-    warning = '';
-    workbook = null;
-    resources = {};
-    fileName = '';
-    currentPath = null;
-    fileHandle = null;
-    activeSheet = 0;
-    selectedId = null;
-    dirty = false;
-    history = [];
-    histIndex = -1;
-    histLen = 0;
-    clearTimeout(autosaveTimer);
+    if (!workbook || !(await okToDiscard())) return;
+    adopt(null);
     stopWatch();
     exitPresenterMode();
   }
 
-  // Read and load a .vmm at a native path (open dialog, launch arg, or file event).
-  async function openNativePath(path: string) {
-    error = '';
-    warning = '';
-    try {
-      const bytes = await nativeRead(path);
-      await load(async () => readVmm(bytes), basename(path), path);
-    } catch (e) {
-      error = `Open failed: ${(e as Error).message}`;
-    }
-  }
+  // Read and load a file at a native path (open dialog, launch arg, or file event).
+  const openNativePath = (path: string, reload = false) =>
+    load(basename(path), () => nativeRead(path), { path, reload });
 
   // Open via the native dialog (Tauri), the File System Access picker
   // (Chromium — keeps a writable handle so Save writes straight back), or the
   // plain file input (fallback; read-only, first Save prompts for a location).
   async function openFile() {
-    if (isTauri()) {
-      let path: string | null;
-      try {
-        path = await nativeOpenDialog();
-      } catch (e) {
-        error = (e as Error).message;
-        return;
+    if (!(await okToDiscard())) return;
+    try {
+      if (isTauri()) {
+        const path = await nativeOpenDialog();
+        if (path) await openNativePath(path);
+      } else if (hasOpenPicker()) {
+        const handle = await browserOpenPicker();
+        if (!handle) return; // user cancelled
+        const file = await handle.getFile();
+        await load(file.name, () => fileBytes(file), { handle });
+      } else {
+        fileInput?.click();
       }
-      if (path) await openNativePath(path);
-    } else if (hasOpenPicker()) {
-      let handle: FsFileHandle | null;
-      try {
-        handle = await browserOpenPicker();
-      } catch (e) {
-        error = (e as Error).message;
-        return;
-      }
-      if (!handle) return; // user cancelled
-      const file = await handle.getFile();
-      await load(() => readVmmFromFile(file), file.name, null, handle);
-    } else {
-      fileInput?.click();
+    } catch (e) {
+      error = (e as Error).message;
     }
   }
 
@@ -752,7 +846,7 @@
     if (
       !(await confirmDialog({
         title: 'Delete sheet?',
-        message: `“${title}” and everything on it will be removed. You can undo with Ctrl+Z.`,
+        message: `“${title}” and everything on it will be removed. You can undo with ${keys('Ctrl+Z')}.`,
         confirmLabel: 'Delete sheet',
         danger: true
       }))
@@ -765,9 +859,49 @@
     markDirty();
     queueFit();
   }
+  /** A copy of the sheet as the next tab, with ids and links of its own. */
+  function duplicateSheet(i: number) {
+    if (!workbook) return;
+    // Merging a sheet into its own workbook is exactly a copy: the core gives it
+    // a free title and fresh ids, and moves every reference along with them.
+    const wb = $state.snapshot(workbook) as Workbook;
+    const copy = newDocument({ id: wb.id, sheets: [wb.sheets[i]!] });
+    const merged = mergeDocuments([newDocument(wb), copy]).workbook.sheets;
+    workbook.sheets.splice(i + 1, 0, merged[merged.length - 1]!);
+    activeSheet = i + 1;
+    selectedId = null;
+    markDirty();
+  }
+
+  function moveSheet(i: number, by: -1 | 1) {
+    const to = i + by;
+    if (!workbook || to < 0 || to >= workbook.sheets.length) return;
+    const [moved] = workbook.sheets.splice(i, 1);
+    workbook.sheets.splice(to, 0, moved!);
+    activeSheet = to;
+    markDirty();
+  }
+
+  let tabMenu = $state<{ i: number; x: number; y: number } | null>(null);
+  function openTabMenu(e: MouseEvent, i: number) {
+    e.preventDefault();
+    activeSheet = i;
+    // Opened from the keyboard there is no pointer, so hang it off the button.
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const [x, y] =
+      e.detail || e.type === 'contextmenu' ? [e.clientX, e.clientY] : [r.left, r.bottom];
+    tabMenu = { i, x: Math.min(x, innerWidth - 190), y: y + 6 };
+  }
+  /** Close the menu, then act on the tab it was opened over. */
+  function fromTabMenu(act: (i: number) => void) {
+    const i = tabMenu?.i;
+    tabMenu = null;
+    if (i !== undefined) act(i);
+  }
+
   let editingTab = $state<number | null>(null);
   function renameSheet(i: number, title: string) {
-    if (workbook && title.trim()) {
+    if (workbook && title.trim() && title.trim() !== workbook.sheets[i]!.title) {
       workbook.sheets[i]!.title = title.trim();
       markDirty();
     }
@@ -792,15 +926,43 @@
    * reuses the previous thumbnail instead of re-rendering — the file keeps a
    * preview, it's just a few edits behind until the next explicit save.
    */
-  async function buildVmmBytes(quick = false): Promise<Uint8Array> {
+  async function buildVmmBytes(quick = false): Promise<{ bytes: Uint8Array; rev: number } | null> {
+    const doc = docId;
     const thumbnail = quick && lastThumb ? lastThumb : ((await view?.thumbnail()) ?? undefined);
+    // Another map was opened while the preview was drawing: this save is moot.
+    if (!workbook || doc !== docId) return null;
     lastThumb = thumbnail;
     // $state.snapshot unwraps Svelte's reactive proxy to a plain object.
-    return writeVmm(
-      $state.snapshot(workbook!) as Workbook,
+    const bytes = writeVmm(
+      $state.snapshot(workbook) as Workbook,
       $state.snapshot(resources) as Record<string, Uint8Array>,
-      { thumbnail }
+      { thumbnail, created }
     );
+    return { bytes, rev: revision };
+  }
+
+  /** After a write: clean, unless the map was edited while it was being saved. */
+  function settleSave(rev: number) {
+    dirty = revision !== rev;
+    if (dirty) scheduleAutosave();
+    else dropDraft();
+  }
+
+  // One save at a time: two writes to the same file must not overlap.
+  let saving = false;
+  let saveQueue: Promise<void> = Promise.resolve();
+  function save(forceDialog = false, quick = false): Promise<void> {
+    saveQueue = saveQueue.then(async () => {
+      saving = true;
+      try {
+        await writeOut(forceDialog, quick);
+      } catch (e) {
+        error = `Save failed: ${(e as Error).message}`;
+      } finally {
+        saving = false;
+      }
+    });
+    return saveQueue;
   }
 
   /**
@@ -814,9 +976,10 @@
    *
    * `quick` is the autosave path: same write, no fresh thumbnail.
    */
-  async function save(forceDialog = false, quick = false) {
+  async function writeOut(forceDialog: boolean, quick: boolean) {
     if (!workbook) return;
     error = '';
+    const doc = docId;
 
     if (isTauri()) {
       let path = forceDialog ? null : currentPath;
@@ -829,20 +992,23 @@
         }
         if (!path) return; // user cancelled
       }
-      const bytes = await buildVmmBytes(quick);
-      try {
-        await nativeWrite(path, bytes);
-      } catch (e) {
-        error = `Save failed: ${(e as Error).message}`;
+      // An autosave looks first: the poll may not have noticed an outside edit yet.
+      if (quick && lastMtime !== null && ((await nativeModifiedMs(path)) ?? 0) > lastMtime) {
+        extChange = true;
         return;
       }
+      const built = await buildVmmBytes(quick);
+      if (!built) return;
+      await nativeWrite(path, built.bytes);
+      addRecentPath(path, basename(path)).then(refreshRecents);
+      if (doc !== docId) return; // saved, but another map is open by now
       currentPath = path;
       fileName = basename(path);
-      dirty = false;
+      extChange = false;
+      settleSave(built.rev);
       // Our own write bumped the mtime — sync the watcher so it doesn't fire.
       lastMtime = (await nativeModifiedMs(path)) ?? lastMtime;
       startWatch();
-      addRecentPath(path, fileName).then(refreshRecents);
     } else if (hasFilePicker() && (!directWriteBlocked || forceDialog)) {
       let handle = forceDialog ? null : fileHandle;
       const remembered = handle !== null;
@@ -855,7 +1021,9 @@
         }
         if (!handle) return; // user cancelled
       }
-      const bytes = await buildVmmBytes(quick);
+      const built = await buildVmmBytes(quick);
+      if (!built) return;
+      const { bytes, rev } = built;
       try {
         await browserWriteHandle(handle, bytes);
       } catch (e) {
@@ -883,15 +1051,17 @@
           return;
         }
       }
-      fileHandle = handle;
-      fileName = handle.name; // the name the user actually chose in the dialog
-      dirty = false;
       directWriteBlocked = false; // a write went through — permission is fine
       addRecentHandle(handle, handle.name).then(refreshRecents);
+      if (doc !== docId) return; // saved, but another map is open by now
+      fileHandle = handle;
+      fileName = handle.name; // the name the user actually chose in the dialog
+      settleSave(rev);
     } else {
-      const bytes = await buildVmmBytes(quick);
-      browserDownload(defaultSaveName(), bytes);
-      dirty = false;
+      const built = await buildVmmBytes(quick);
+      if (!built) return;
+      browserDownload(defaultSaveName(), built.bytes);
+      settleSave(built.rev);
     }
   }
   const saveAs = () => save(true);
@@ -903,6 +1073,7 @@
     fileName = name || defaultSaveName();
     fileHandle = null; // writes don't work; don't pretend we can save silently
     dirty = false;
+    dropDraft();
     warning =
       'The browser blocked writing to the file, so the map was saved to your ' +
       'Downloads folder instead. To save in place, allow file editing for this site: ' +
@@ -910,62 +1081,68 @@
       '(or Chrome Settings → Privacy → Site settings → Additional permissions → Edit files).';
   }
 
-  function download(name: string, content: string, mime: string) {
-    const blob = new Blob([content], { type: mime });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = name;
-    a.click();
-    URL.revokeObjectURL(url);
+  /** Run an export from the menu, reporting a failure instead of swallowing it. */
+  async function exportAs(make: () => Promise<void> | undefined) {
+    exportOpen = false;
+    try {
+      await make();
+    } catch (e) {
+      error = `Export failed: ${(e as Error).message}`;
+    }
   }
 
-  function exportMarkdown() {
-    if (!workbook) return;
-    const md = workbookToMarkdown($state.snapshot(workbook) as Workbook);
-    download((fileName || 'untitled').replace(/\.vmm$/, '') + '.md', md, 'text/markdown');
-  }
+  const textFile = (ext: string, content: string) =>
+    exportFile(
+      (fileName || 'untitled').replace(/\.vmm$/i, '') + ext,
+      new TextEncoder().encode(content)
+    );
+  const exportMarkdown = () =>
+    textFile('.md', workbookToMarkdown($state.snapshot(workbook) as Workbook));
+  /** OPML holds one outline, so this is the sheet on screen, like the images. */
+  const exportOpml = () => textFile('.opml', sheetToOpml($state.snapshot(sheet) as Sheet));
 
   // --- merging several files into one map -----------------------------------
-
-  /** Bytes from either lane → a document. The name decides which reader runs. */
-  const fileBytes = async (f: File) => new Uint8Array(await f.arrayBuffer());
 
   /**
    * Append every sheet of the given files to the open map as new tabs, or open
    * them as a map of their own when nothing is open. Colliding ids, resource
    * names and tab titles are resolved by the core merge. Reading happens inside
    * the try, so one unreadable file reports an error instead of throwing at the
-   * caller.
+   * caller. `fresh` opens them as a new map even when one is already open.
    */
-  async function mergeInto(files: { name: string; bytes: Uint8Array }[]) {
+  async function mergeInto(files: { name: string; bytes: Uint8Array }[], fresh = false) {
     if (!files.length) return;
+    // One file and nothing to merge it with is simply that file, opened.
+    if (!workbook && files.length === 1) {
+      await load(basename(files[0]!.name), async () => files[0]!.bytes);
+      return;
+    }
     error = '';
     try {
       const docs = files.map((f) => documentFromFile(f.name, f.bytes));
-      const open = workbook
-        ? [
-            {
-              ...newDocument($state.snapshot(workbook) as Workbook),
-              resources: $state.snapshot(resources) as Record<string, Uint8Array>
-            }
-          ]
-        : [];
-      const firstNewTab = workbook?.sheets.length ?? 0;
+      const open =
+        workbook && !fresh
+          ? [
+              {
+                ...newDocument($state.snapshot(workbook) as Workbook),
+                resources: $state.snapshot(resources) as Record<string, Uint8Array>
+              }
+            ]
+          : [];
       const merged = mergeDocuments([...open, ...docs]);
-      workbook = merged.workbook;
-      resources = merged.resources;
-      selectedId = null;
-      activeSheet = firstNewTab; // land on the first tab that just arrived
       if (open.length) {
+        const firstNewTab = workbook!.sheets.length;
+        workbook = merged.workbook;
+        resources = merged.resources;
+        selectedId = null;
+        activeSheet = firstNewTab; // land on the first tab that just arrived
         markDirty();
       } else {
-        fileName = 'merged.vmm';
-        currentPath = null;
-        fileHandle = null; // a new document — Save must ask where to put it
+        // A new document — Save must ask where to put it.
+        const name = basename(files[0]!.name).replace(/\.\w+$/, '');
+        adopt(merged.workbook, merged.resources, `${name} + ${files.length - 1} more.vmm`);
         dirty = true;
         stopWatch();
-        resetHistory();
       }
       queueFit();
     } catch (err) {
@@ -999,64 +1176,57 @@
   }
 
   let mdInput = $state<HTMLInputElement>();
-  const IMPORTABLE = /\.(md|markdown|txt|opml|xmind)$/i;
   /** Import an outline or a map from another app: .md, .opml, .xmind. */
   async function onPickMarkdown(e: Event) {
-    const files = [...((e.target as HTMLInputElement).files ?? [])];
-    // Several outlines at once open as one map with a tab per file.
-    if (files.length > 1) {
-      workbook = null;
-      await mergeInto(
-        await Promise.all(files.map(async (f) => ({ name: f.name, bytes: await fileBytes(f) })))
-      );
-      fileName = files[0]!.name.replace(IMPORTABLE, '.vmm');
+    const input = e.target as HTMLInputElement;
+    const files = [...(input.files ?? [])];
+    input.value = ''; // let the same files be picked again
+    if (!files.length || !(await okToDiscard())) return;
+    if (files.length === 1) {
+      await load(files[0]!.name, () => fileBytes(files[0]!));
       return;
     }
-    const f = files[0];
-    if (!f) return;
-    error = '';
-    warning = '';
-    try {
-      const doc = documentFromFile(f.name, await fileBytes(f));
-      workbook = doc.workbook;
-      resources = doc.resources;
-      fileName = f.name.replace(IMPORTABLE, '.vmm');
-      currentPath = null;
-      fileHandle = null; // a fresh document — Save must ask where to put it
-      activeSheet = 0;
-      selectedId = null;
-      dirty = true;
-      stopWatch();
-      resetHistory();
-      queueFit();
-    } catch (err) {
-      error = (err as Error).message;
-    }
+    // Several outlines at once open as one map with a tab per file.
+    await mergeInto(
+      await Promise.all(files.map(async (f) => ({ name: f.name, bytes: await fileBytes(f) }))),
+      true
+    );
   }
 
   // --- files dropped on the window ------------------------------------------
   const MAP_FILE = /\.(vmm|md|markdown|txt|opml|xmind)$/i;
+  const IMAGE_FILE = /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i;
   let dropOver = $state(false);
 
-  onMount(() =>
-    onFileDrop(
-      async (files) => {
-        // Anything else on the drop (images, PDFs) belongs to whatever it landed
-        // on, not to the window.
+  onMount(() => {
+    if (isPresenterWindow) return;
+    return onFileDrop(
+      async (files, at) => {
         const maps = files.filter((f) => MAP_FILE.test(f.name));
-        if (!maps.length) return;
-        const only = maps[0]!;
+        if (!maps.length) {
+          // A picture belongs to the topic it landed on. In a browser the canvas
+          // hears that drop itself; the native window has to pass it along.
+          const image = files.find((f) => IMAGE_FILE.test(f.name));
+          if (at && image) {
+            const file = new File([image.bytes as BlobPart], image.name, {
+              type: mimeForPath(image.name)
+            });
+            await view?.dropImage(file, at.x, at.y);
+          }
+          return;
+        }
         // A single map with nothing open is an "open" — keeping its path so Save
         // writes back to it. Everything else merges in as extra tabs.
-        if (!workbook && maps.length === 1 && /\.vmm$/i.test(only.name)) {
-          await load(async () => readVmm(only.bytes), only.name, only.path);
+        const only = maps[0]!;
+        if (!workbook && maps.length === 1) {
+          await load(only.name, async () => only.bytes, { path: only.path });
           return;
         }
         await mergeInto(maps);
       },
       (over) => (dropOver = over)
-    )
-  );
+    );
+  });
 
   function queueFit() {
     // Wait for the view + layout to mount, then fit to the viewport.
@@ -1071,10 +1241,19 @@
   });
 
   onMount(async () => {
+    if (isPresenterWindow) return; // shows notes only; the main window owns the map
+    draft = (await loadDraft()) ?? null;
     // Native: if launched by opening a .vmm (file association), load it; and
     // listen for subsequent "open with" launches (single-instance).
     if (isTauri()) {
-      onOpenFile((path) => openNativePath(path));
+      onOpenFile(async (path) => {
+        if (path !== currentPath && (await okToDiscard())) await openNativePath(path);
+      });
+      onWindowClose(async () => {
+        if (!(await okToDiscard())) return false;
+        exitPresenterMode(); // takes the notes window with it
+        return true;
+      });
       try {
         const path = await getOpenedFile();
         if (path) {
@@ -1093,6 +1272,7 @@
 
   // Check GitHub for a newer release (native app only).
   onMount(() => {
+    if (isPresenterWindow) return;
     checkForUpdate().then((u) => {
       if (u) update = u;
     });
@@ -1110,11 +1290,14 @@
     return () => window.removeEventListener('beforeunload', warnUnsaved);
   });
 
-  // Close the Export menu when clicking elsewhere.
+  // Close the Export and sheet menus when clicking elsewhere.
   $effect(() => {
-    if (!exportOpen) return;
+    if (!exportOpen && !tabMenu) return;
     const close = (e: PointerEvent) => {
-      if (!(e.target as HTMLElement).closest('.menu-wrap')) exportOpen = false;
+      if (!(e.target as HTMLElement).closest('.menu-wrap')) {
+        exportOpen = false;
+        tabMenu = null;
+      }
     };
     window.addEventListener('pointerdown', close);
     return () => window.removeEventListener('pointerdown', close);
@@ -1122,8 +1305,14 @@
 
   $effect(() => {
     function onKey(e: KeyboardEvent) {
+      if (confirmStore.current) return; // the dialog owns the keyboard
       const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA') return; // let fields do native keys
+      const file = (e.ctrlKey || e.metaKey) && /^[snow]$/i.test(e.key);
+      // Fields keep their native keys, undo included. Saving and the other file
+      // shortcuts mean nothing to a field, so they work from anywhere.
+      if ((tag === 'INPUT' || tag === 'TEXTAREA') && !file) return;
+      // Leaving the field commits what was being typed, so it's in the save.
+      if (file) (e.target as HTMLElement).blur?.();
 
       if (e.key === 'F1' || (e.key === '?' && !e.ctrlKey && !e.metaKey)) {
         e.preventDefault();
@@ -1242,31 +1431,34 @@
         </div>
 
         <div class="group">
-          <button class="ic" onclick={() => newMap()} title="New map (Ctrl+N)" aria-label="New"
-            ><Icon name="file-plus" /></button
+          <button
+            class="ic"
+            onclick={() => newMap()}
+            title={keys('New map (Ctrl+N)')}
+            aria-label="New"><Icon name="file-plus" /></button
           >
-          <button class="ic" onclick={openFile} title="Open…  (Ctrl+O)" aria-label="Open"
+          <button class="ic" onclick={openFile} title={keys('Open…  (Ctrl+O)')} aria-label="Open"
             ><Icon name="folder-open" /></button
           >
           <button
             class="ic"
             onclick={() => save()}
             disabled={!workbook}
-            title="Save (Ctrl+S)"
+            title={keys('Save (Ctrl+S)')}
             aria-label="Save"><Icon name="save" /></button
           >
           <button
             class="ic"
             onclick={saveAs}
             disabled={!workbook}
-            title="Save As… (Ctrl+Shift+S)"
+            title={keys('Save As… (Ctrl+Shift+S)')}
             aria-label="Save As"><Icon name="save-as" /></button
           >
           <button
             class="ic"
             onclick={closeMap}
             disabled={!workbook}
-            title="Close map — back to home (Ctrl+W)"
+            title={keys('Close map — back to home (Ctrl+W)')}
             aria-label="Close map"><Icon name="x" /></button
           >
         </div>
@@ -1277,14 +1469,14 @@
             class="ic"
             onclick={undo}
             disabled={!canUndo}
-            title="Undo (Ctrl+Z)"
+            title={keys('Undo (Ctrl+Z)')}
             aria-label="Undo"><Icon name="undo" /></button
           >
           <button
             class="ic"
             onclick={redo}
             disabled={!canRedo}
-            title="Redo (Ctrl+Y)"
+            title={keys('Redo (Ctrl+Y)')}
             aria-label="Redo"><Icon name="redo" /></button
           >
         </div>
@@ -1315,33 +1507,20 @@
             </button>
             {#if exportOpen}
               <div class="menu" role="menu">
-                <button
-                  role="menuitem"
-                  onclick={() => {
-                    exportMarkdown();
-                    exportOpen = false;
-                  }}><Icon name="markdown" size={16} /> Markdown (.md)</button
+                <button role="menuitem" onclick={() => exportAs(exportMarkdown)}
+                  ><Icon name="markdown" size={16} /> Markdown (.md)</button
                 >
-                <button
-                  role="menuitem"
-                  onclick={() => {
-                    view?.exportPng();
-                    exportOpen = false;
-                  }}><Icon name="image" size={16} /> Image (.png)</button
+                <button role="menuitem" onclick={() => exportAs(exportOpml)}
+                  ><Icon name="list" size={16} /> Outline (.opml)</button
                 >
-                <button
-                  role="menuitem"
-                  onclick={() => {
-                    view?.exportSvg();
-                    exportOpen = false;
-                  }}><Icon name="image" size={16} /> Vector (.svg)</button
+                <button role="menuitem" onclick={() => exportAs(() => view?.exportPng())}
+                  ><Icon name="image" size={16} /> Image (.png)</button
                 >
-                <button
-                  role="menuitem"
-                  onclick={() => {
-                    view?.exportPdf();
-                    exportOpen = false;
-                  }}><Icon name="file-text" size={16} /> Document (.pdf)</button
+                <button role="menuitem" onclick={() => exportAs(() => view?.exportSvg())}
+                  ><Icon name="image" size={16} /> Vector (.svg)</button
+                >
+                <button role="menuitem" onclick={() => exportAs(() => view?.exportPdf())}
+                  ><Icon name="file-text" size={16} /> Document (.pdf)</button
                 >
               </div>
             {/if}
@@ -1420,7 +1599,13 @@
           >
         </div>
 
-        <input bind:this={fileInput} type="file" accept=".vmm" onchange={onPick} hidden />
+        <input
+          bind:this={fileInput}
+          type="file"
+          accept=".vmm,.md,.markdown,.txt,.opml,.xmind"
+          onchange={onPick}
+          hidden
+        />
         <input
           bind:this={mdInput}
           type="file"
@@ -1439,7 +1624,10 @@
         />
 
         {#if fileName}<span class="file"
-            >{#if dirty}<span class="dot" title="Unsaved changes"></span>{/if}{fileName}</span
+            >{#if dirty}<span class="dot" title="Unsaved changes"></span>{/if}<span
+              class="file-name"
+              title={fileName}>{fileName}</span
+            ></span
           >{/if}
       </header>
     {/if}
@@ -1468,16 +1656,37 @@
         </span>
       </div>
     {/if}
-    {#if warning}<div class="banner warn">{warning}</div>{/if}
-    {#if error}<div class="banner err">⚠ {error}</div>{/if}
+    {#if draft && workbook && !presenterMode}
+      {@const d = draft}
+      <div class="banner warn" role="status">
+        <span>“{d.fileName}” was closed before it was saved ({relTime(d.when)}).</span>
+        <span class="update-actions">
+          <button class="update-btn" onclick={() => recoverDraft(d)}>Recover it</button>
+          <button class="update-dismiss" onclick={dismissDraft}>Discard it</button>
+        </span>
+      </div>
+    {/if}
+    {#if warning}
+      <div class="banner warn" role="status">
+        <span>{warning}</span>
+        <button class="update-dismiss" onclick={() => (warning = '')} aria-label="Dismiss">✕</button
+        >
+      </div>
+    {/if}
+    {#if error}
+      <div class="banner err" role="alert">
+        <span>{error}</span>
+        <button class="update-dismiss" onclick={() => (error = '')} aria-label="Dismiss">✕</button>
+      </div>
+    {/if}
     {#if extChange}
-      <div class="banner warn extchange">
+      <div class="banner warn">
         <span><strong>File changed on disk</strong> — this map was edited outside the app.</span>
         <span class="update-actions">
           <button
             class="update-btn"
             onclick={() => {
-              if (currentPath) openNativePath(currentPath);
+              if (currentPath) openNativePath(currentPath, true);
             }}>Reload from disk</button
           >
           <button class="update-dismiss" onclick={() => (extChange = false)}>Keep my version</button
@@ -1490,7 +1699,13 @@
       {#if !zenMode}
         <nav class="tabs">
           {#each workbook.sheets as s, i (s.id)}
-            <div class="tab" class:active={i === activeSheet} use:revealTab={i === activeSheet}>
+            <div
+              class="tab"
+              class:active={i === activeSheet}
+              use:revealTab={i === activeSheet}
+              role="presentation"
+              oncontextmenu={(e) => openTabMenu(e, i)}
+            >
               {#if editingTab === i}
                 <input
                   class="tab-edit"
@@ -1512,6 +1727,15 @@
                 >
                   {s.title}
                 </button>
+                {#if i === activeSheet}
+                  <button
+                    class="tab-x"
+                    title="Sheet options"
+                    aria-label={`Options for sheet ${s.title}`}
+                    onclick={(e) => openTabMenu(e, i)}
+                    ><Icon name="chevron-down" size={12} /></button
+                  >
+                {/if}
                 {#if workbook.sheets.length > 1}
                   <button
                     class="tab-x"
@@ -1528,6 +1752,31 @@
           >
         </nav>
       {/if}
+      {#if tabMenu}
+        <div class="menu-wrap">
+          <div class="menu tabmenu" role="menu" style={`left:${tabMenu.x}px; top:${tabMenu.y}px`}>
+            <button role="menuitem" onclick={() => fromTabMenu((i) => (editingTab = i))}
+              >Rename</button
+            >
+            <button role="menuitem" onclick={() => fromTabMenu(duplicateSheet)}>Duplicate</button>
+            <button
+              role="menuitem"
+              disabled={tabMenu.i === 0}
+              onclick={() => fromTabMenu((i) => moveSheet(i, -1))}>Move left</button
+            >
+            <button
+              role="menuitem"
+              disabled={tabMenu.i === workbook.sheets.length - 1}
+              onclick={() => fromTabMenu((i) => moveSheet(i, 1))}>Move right</button
+            >
+            <button
+              role="menuitem"
+              disabled={workbook.sheets.length < 2}
+              onclick={() => fromTabMenu(deleteSheet)}>Delete…</button
+            >
+          </div>
+        </div>
+      {/if}
       <div class="workspace">
         {#if showOutline && !zenMode && sheet}
           <OutlinePanel {sheet} bind:selectedId {markDirty} reveal={(id) => view?.centerOn(id)} />
@@ -1540,6 +1789,7 @@
               {resources}
               {markDirty}
               bind:selectedId
+              bind:selection
               {presenterMode}
             />
           {/if}
@@ -1577,6 +1827,7 @@
           <Inspector
             {sheet}
             topic={selectedTopic}
+            topics={selectedTopics}
             {resources}
             {markDirty}
             onClose={() => (showInspector = false)}
@@ -1605,6 +1856,29 @@
             >
           </div>
         </div>
+        {#if draft}
+          {@const d = draft}
+          <div class="samples">
+            <div class="samples-label">Unsaved work</div>
+            <div class="recent-list">
+              <div class="recent">
+                <button class="recent-main" onclick={() => recoverDraft(d)}>
+                  <span class="recent-icon"><Icon name="undo" size={17} /></span>
+                  <span class="recent-text">
+                    <strong>Recover {d.fileName}</strong>
+                    <small>closed before it was saved · {relTime(d.when)}</small>
+                  </span>
+                </button>
+                <button
+                  class="recent-x"
+                  title="Discard this copy"
+                  aria-label={`Discard the unsaved copy of ${d.fileName}`}
+                  onclick={dismissDraft}>×</button
+                >
+              </div>
+            </div>
+          </div>
+        {/if}
         {#if recents.length}
           <div class="samples">
             <div class="samples-label">Recent files</div>
@@ -1644,7 +1918,13 @@
                 class="sample"
                 onclick={() => newMap(templateWorkbook(t.id)!, `${t.title}.vmm`)}
               >
-                <span class="sample-icon"><Icon name="file-text" size={20} /></span>
+                <span class="sample-icon">
+                  <svg viewBox="0 0 84 54" width="38" height="25" aria-hidden="true">
+                    <g fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"
+                      >{@html STRUCTURE_PREVIEWS.get(templateStructure(t))?.svg ?? ''}</g
+                    >
+                  </svg>
+                </span>
                 <span class="sample-text">
                   <strong>{t.title}</strong>
                   <small>{t.note}</small>
@@ -1676,7 +1956,7 @@
         <div class="drop-card">
           <Icon name="upload" size={28} />
           <strong>{workbook ? 'Drop to add as tabs' : 'Drop to open'}</strong>
-          <span>.vmm maps and .md outlines</span>
+          <span>.vmm, .md, .opml or .xmind</span>
         </div>
       </div>
     {/if}
@@ -1812,6 +2092,11 @@
     padding: 6px;
     z-index: 20;
   }
+  .menu.tabmenu {
+    position: fixed;
+    right: auto;
+    min-width: 160px;
+  }
   .menu button {
     display: flex;
     align-items: center;
@@ -1821,6 +2106,7 @@
     justify-content: flex-start;
     padding: 0 10px;
     border-radius: 7px;
+    border: none;
     color: var(--text);
     background: transparent;
     font-weight: 500;
@@ -1837,6 +2123,12 @@
     color: rgba(255, 255, 255, 0.94);
     font-size: 13px;
     font-weight: 500;
+    min-width: 0;
+  }
+  .file-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .dot {
     width: 8px;
@@ -1847,6 +2139,10 @@
   }
 
   .banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
     padding: 8px 14px;
     font-size: 13px;
   }
@@ -1860,17 +2156,7 @@
     color: var(--err-fg);
     border-bottom: 1px solid var(--err-border);
   }
-  .banner.extchange {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-  }
   .banner.update {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
     background: color-mix(in srgb, var(--accent) 12%, var(--panel));
     color: var(--text);
     border-bottom: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border));
@@ -2046,7 +2332,9 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    justify-content: center;
+    /* `safe`: once the page outgrows the window, plain centring puts its top
+       above the scroll area, out of reach. */
+    justify-content: safe center;
     height: 100%;
     gap: 30px;
     padding: 24px;
@@ -2449,19 +2737,16 @@
     transform: translateX(-50%);
     display: flex;
     gap: 4px;
-    background: rgba(28, 34, 48, 0.8);
-    backdrop-filter: blur(10px);
-    -webkit-backdrop-filter: blur(10px);
-    border: 1px solid rgba(255, 255, 255, 0.1);
+    background: var(--panel);
+    border: 1px solid var(--border);
     border-radius: 20px;
     padding: 4px 6px;
-    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.35);
+    box-shadow: var(--elev-3);
     z-index: 100;
   }
   .zen-sheet-tab {
     background: transparent;
     border: none;
-    outline: none;
     color: var(--muted);
     font-size: 13px;
     font-weight: 500;
@@ -2473,7 +2758,7 @@
       color 0.2s;
   }
   .zen-sheet-tab:hover {
-    background: rgba(255, 255, 255, 0.08);
+    background: var(--surface-2);
     color: var(--text);
   }
   .zen-sheet-tab.active {

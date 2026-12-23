@@ -1,5 +1,8 @@
 /** Small accessibility helpers shared by the dialogs. */
 
+/** Whether a dialog is open: while one is, the keyboard belongs to it, not the map. */
+export const modalOpen = (): boolean => !!document.querySelector('[aria-modal="true"]');
+
 /** Everything a Tab press can land on, in document order. */
 const FOCUSABLE =
   'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';

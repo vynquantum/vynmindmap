@@ -21,7 +21,7 @@ import {
   parseVersion,
   VmmVersionError
 } from './version.js';
-import { findDuplicateIds, newId, walkSheetTopics } from './model.js';
+import { ensureIds, findDuplicateIds, newId, walkSheetTopics } from './model.js';
 
 const MANIFEST_PATH = 'manifest.json';
 const CONTENT_PATH = 'content.json';
@@ -72,6 +72,9 @@ export function readVmm(bytes: Uint8Array): ReadResult {
   // Version gate + migration (throws on newer-major / missing migrator).
   const result = migrateContent(rawContent, manifest.formatVersion);
   const workbook = toWorkbook(result.content);
+  // A hand- or tool-written file may leave ids out; without this two of them
+  // would read as the same (missing) id and the file would be refused.
+  ensureIds(workbook);
 
   const dups = findDuplicateIds(workbook);
   if (dups.length) {
@@ -125,6 +128,13 @@ function toWorkbook(content: Record<string, unknown>): Workbook {
   if (!Array.isArray(content.sheets)) {
     throw new VmmFormatError('content.sheets must be an array.');
   }
+  if (!content.sheets.length) throw new VmmFormatError('content.sheets is empty.');
+  content.sheets.forEach((s: unknown, i) => {
+    const root = (s as Sheet | null)?.rootTopic;
+    if (!root || typeof root !== 'object') {
+      throw new VmmFormatError(`content.sheets[${i}] has no rootTopic.`);
+    }
+  });
   const { id, sheets, ...rest } = content;
   const workbook: Workbook = {
     id: typeof id === 'string' ? id : '',

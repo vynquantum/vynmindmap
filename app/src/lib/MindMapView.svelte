@@ -53,24 +53,31 @@
     type Layout,
     type LaidOutNode,
     type LaidOutEdge,
-    type Rect
+    type Rect,
+    neighbour
   } from './layout.js';
   import { isBoxedLevelOne, isTextOnLines } from './mapAppearance.js';
   import { attachImage, clampImageSize, IMG_DEFAULT, mimeForPath } from './images.js';
   import { clipText, topicsFromText } from './clipboard.js';
   import { matchField, type MatchField } from './search.js';
+  import { modalOpen } from './a11y.js';
+  import { taskPath, taskProgress } from './markers.js';
+  import { exportFile, keys, openExternal } from './platform.js';
 
   let {
     sheet,
     markDirty,
     resources = {},
     selectedId = $bindable(null),
+    selection = $bindable([]),
     presenterMode = false
   }: {
     sheet: Sheet;
     markDirty: () => void;
     resources?: Record<string, Uint8Array>;
     selectedId?: string | null;
+    /** Every selected topic; `selectedId` is the one selected last. */
+    selection?: string[];
     presenterMode?: boolean;
   } = $props();
 
@@ -85,10 +92,20 @@
   const measureCtx =
     typeof document === 'undefined' ? null : document.createElement('canvas').getContext('2d');
   const measured = new Map<string, number>();
+  // Bumped when a web font finishes loading: until then the browser measures
+  // with a stand-in, and boxes sized to that don't fit the text once it swaps.
+  let fontsLoaded = $state(0);
+  $effect(() => {
+    const again = () => {
+      measured.clear();
+      fontsLoaded++;
+    };
+    document.fonts.addEventListener('loadingdone', again);
+    return () => document.fonts.removeEventListener('loadingdone', again);
+  });
   if (measureCtx) {
     setTextMeasurer((text, size, weight, family) => {
-      const stack =
-        family ?? sheet.settings?.globalFont ?? getComputedStyle(document.body).fontFamily;
+      const stack = family ?? sheet.settings?.globalFont ?? canvasFont();
       // `weight` is a CSS weight, so it goes into the font string as-is. Testing
       // it for truthiness instead would measure every topic bold, since '400' is
       // a non-empty string.
@@ -105,8 +122,16 @@
     });
   }
 
+  /** The font topics are painted in when neither they nor the sheet name one. */
+  function canvasFont(): string {
+    return getComputedStyle(canvasEl ?? document.body).fontFamily;
+  }
+
   // Layout recomputes whenever the (proxied) sheet mutates.
-  const layout: Layout = $derived(layoutSheet(sheet));
+  const layout: Layout = $derived.by(() => {
+    fontsLoaded;
+    return layoutSheet(sheet);
+  });
   // The same numbers the layout measured the notes with, so the painted note
   // fills the space the box was given for it.
   const noteFont = $derived(noteMetrics(sheet.settings));
@@ -119,7 +144,6 @@
     MAX_SCALE = 4;
 
   // Interaction state.
-  let selection = $state<string[]>([]); // multi-select (primary = last)
   let selectedDeco = $state<{ type: 'rel' | 'boundary' | 'summary'; id: string } | null>(null);
   let relMode = $state(false);
   let relSourceId = $state<string | null>(null);
@@ -321,10 +345,15 @@
     const file = e.dataTransfer.files[0];
     if (!file?.type.startsWith('image/')) return;
 
-    const p = canvasPoint(e, e.currentTarget as HTMLElement);
-    const node = nodeAt(p.x, p.y);
-    if (!node) return;
+    await dropImage(file, e.clientX, e.clientY);
+  }
 
+  /** Attach a picture to the topic under a point in the window. */
+  export async function dropImage(file: File, clientX: number, clientY: number) {
+    if (!canvasEl) return;
+    const r = canvasEl.getBoundingClientRect();
+    const node = nodeAt((clientX - r.left - tx) / scale, (clientY - r.top - ty) / scale);
+    if (!node) return;
     await attachImage(file, node.topic, resources);
     markDirty();
   }
@@ -370,8 +399,8 @@
   function onWheel(e: WheelEvent) {
     e.preventDefault();
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    if (e.ctrlKey) {
-      // Zoom (trackpad pinch-to-zoom or Ctrl + scroll wheel)
+    if (e.ctrlKey || e.metaKey) {
+      // Zoom (trackpad pinch-to-zoom, or Ctrl/⌘ + scroll wheel)
       let factor = 1 - e.deltaY * 0.002;
       factor = Math.min(1.15, Math.max(0.85, factor));
       zoomAt(factor, e.clientX - rect.left, e.clientY - rect.top);
@@ -721,16 +750,16 @@
   }
 
   // --- editing --------------------------------------------------------------
-  function beginEdit(id: string) {
+  function beginEdit(id: string, replaceWith?: string) {
     const t = findTopic(sheet, id);
     if (!t) return;
     selectedId = id;
-    editValue = t.title;
+    editValue = replaceWith ?? t.title;
     editingId = id;
     requestAnimationFrame(() => {
       ensureVisible(id);
       editInput?.focus();
-      editInput?.select();
+      if (replaceWith === undefined) editInput?.select();
     });
   }
 
@@ -1152,15 +1181,32 @@
   });
 
   // --- keyboard navigation --------------------------------------------------
-  function navigate(key: string) {
+  /** A key on an org chart → the key with the same meaning on a sideways map. */
+  const ORG_KEYS: Record<string, string> = {
+    ArrowDown: 'ArrowRight',
+    ArrowUp: 'ArrowLeft',
+    ArrowLeft: 'ArrowUp',
+    ArrowRight: 'ArrowDown'
+  };
+  function navigate(arrow: string) {
+    let key = arrow;
     if (!selectedId) return;
     const node = nodeById.get(selectedId);
     const fp = findWithParent(sheet, selectedId);
     if (!node) return;
-    const goInward = node.side === 'left' ? 'ArrowLeft' : 'ArrowRight';
-    const goOutward = node.side === 'left' ? 'ArrowRight' : 'ArrowLeft';
+    // Arrows follow the picture: org charts grow down or up, the rest sideways.
+    const vertical = sheet.structure.startsWith('org.');
+    if (vertical) key = ORG_KEYS[key]!;
+    const flip = vertical ? sheet.structure === 'org.up' : node.side === 'left';
+    const goInward = flip ? 'ArrowLeft' : 'ArrowRight';
+    const goOutward = flip ? 'ArrowRight' : 'ArrowLeft';
 
-    if (key === goInward) {
+    // Tables, timelines and fishbones have no single direction their branches
+    // grow in, so there the arrows go purely by what is drawn where.
+    const byEye = /^(timeline|fishbone|matrix|grid|tree-table)/.test(sheet.structure);
+    if (byEye) {
+      // handled below
+    } else if (key === goInward) {
       const first = findTopic(sheet, selectedId)?.children?.[0];
       if (first && !findTopic(sheet, selectedId)?.collapsed) selectedId = first.id;
     } else if (key === goOutward) {
@@ -1176,6 +1222,12 @@
       const idx = sibs.findIndex((c) => c.id === selectedId);
       const nextIdx = key === 'ArrowUp' ? idx - 1 : idx + 1;
       if (idx !== -1 && sibs[nextIdx]) selectedId = sibs[nextIdx]!.id;
+    }
+    // Past the last sibling, carry on to the next branch; and from the centre,
+    // reach whichever side the arrow points at.
+    const alongSiblings = key === 'ArrowUp' || key === 'ArrowDown';
+    if (selectedId === node.id && (byEye || alongSiblings || node.side === 'root')) {
+      selectedId = neighbour(node, layout.nodes, arrow)?.id ?? selectedId;
     }
     if (selectedId) {
       selection = [selectedId];
@@ -1250,7 +1302,7 @@
   // --- global keyboard ------------------------------------------------------
   $effect(() => {
     function onKey(e: KeyboardEvent) {
-      if (editingId) return; // the edit textarea owns keys while editing
+      if (editingId || modalOpen()) return; // the editor or the dialog owns the keys
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
         e.preventDefault();
         openSearch();
@@ -1388,6 +1440,12 @@
           e.preventDefault();
           navigate(e.key);
           break;
+        default:
+          // Typing over a selected topic replaces its title, as in a spreadsheet.
+          if (!e.altKey && !presenterMode && /^[\p{L}\p{N}]$/u.test(e.key)) {
+            e.preventDefault();
+            beginEdit(selectedId, e.key);
+          }
       }
     }
     // Ctrl+C/X/V are deliberately not handled above: letting the browser turn
@@ -1604,7 +1662,52 @@
     ty = (vh - layout.height * s) / 2;
   }
 
-  const EXPORT_FONT = "Inter, 'Segoe UI', system-ui, -apple-system, sans-serif";
+  /**
+   * The web fonts a drawing uses, as `@font-face` rules with the files inlined.
+   * A picture is rendered on its own, cut off from the page and the network, so
+   * without them every export falls back to a system font that is not the one
+   * the boxes were measured for. Only faces the page has loaded are included.
+   */
+  async function embeddedFonts(svg: string): Promise<string> {
+    const used = [...document.fonts].filter(
+      (f) => f.status === 'loaded' && svg.includes(f.family.replace(/["']/g, ''))
+    );
+    if (!used.length) return '';
+    // The page reports `U+0-FF` for what the stylesheet spells `U+0000-00FF`.
+    const norm = (v: string) =>
+      v
+        .replace(/["'\s]/g, '')
+        .toLowerCase()
+        .replace(/([+-])0+(?=[0-9a-f])/g, '$1');
+    const rules: string[] = [];
+    for (const link of document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]')) {
+      try {
+        const css = await (await fetch(link.href)).text();
+        for (const [rule] of css.matchAll(/@font-face\s*\{[^}]*\}/g)) {
+          const get = (p: string) => norm(new RegExp(`${p}:\\s*([^;}]+)`).exec(rule)?.[1] ?? '');
+          const url = /url\(([^)]+)\)/.exec(rule)?.[1]?.replace(/["']/g, '');
+          const wanted = used.some(
+            (f) =>
+              norm(f.family) === get('font-family') &&
+              norm(f.style) === (get('font-style') || 'normal') &&
+              norm(f.weight) === (get('font-weight') || 'normal') &&
+              norm(f.unicodeRange) === (get('unicode-range') || 'u+0-10ffff')
+          );
+          if (!url || !wanted) continue;
+          const file = await (await fetch(new URL(url, link.href))).arrayBuffer();
+          rules.push(
+            rule.replace(
+              /url\([^)]+\)/,
+              `url(data:font/woff2;base64,${base64(new Uint8Array(file))})`
+            )
+          );
+        }
+      } catch {
+        /* offline: the export falls back to installed fonts, as the page does */
+      }
+    }
+    return rules.join('');
+  }
 
   /**
    * The whole sheet as a standalone SVG document: the same markup the canvas
@@ -1628,6 +1731,15 @@
     }
   }
 
+  /** `svgMarkup` with its fonts inside, so it looks the same everywhere. */
+  async function portableSvg(): Promise<string | null> {
+    const xml = await withFullRender(svgMarkup);
+    if (!xml) return null;
+    const css = await embeddedFonts(xml);
+    // Straight after the opening tag: the markup starts with `<svg …>`.
+    return css ? xml.replace('>', `><style>${css}</style>`) : xml;
+  }
+
   function svgMarkup(): string | null {
     if (!svgEl) return null;
     const W = Math.ceil(layout.width),
@@ -1636,13 +1748,18 @@
     // Scoped styles do not travel with the clone, so the hover-only fold buttons
     // would come back at full opacity. Collapsed badges stay — their count is the
     // only hint that the export is holding subtopics back.
-    for (const t of clone.querySelectorAll('.toggle:not(.collapsed)')) t.remove();
+    // Resize handles are the same kind of editing aid.
+    for (const t of clone.querySelectorAll('.toggle:not(.collapsed), .resize-handle')) t.remove();
     const g = clone.querySelector('g');
     if (g) g.setAttribute('transform', 'translate(0,0) scale(1)');
     clone.setAttribute('width', String(W));
     clone.setAttribute('height', String(H));
     clone.setAttribute('viewBox', `0 0 ${W} ${H}`);
-    clone.setAttribute('font-family', EXPORT_FONT);
+    clone.setAttribute('font-family', sheet.settings?.globalFont ?? canvasFont());
+    // `inherit` is right on the page but means nothing to other SVG programs.
+    for (const t of clone.querySelectorAll('[font-family="inherit"]')) {
+      t.removeAttribute('font-family');
+    }
     const ns = 'http://www.w3.org/2000/svg';
     const bg = document.createElementNS(ns, 'rect');
     bg.setAttribute('width', String(W));
@@ -1653,12 +1770,12 @@
   }
 
   /** Rasterize the current sheet to a canvas (2× scale). */
-  async function renderCanvas(): Promise<{
+  async function renderCanvas(fonts = true): Promise<{
     canvas: HTMLCanvasElement;
     W: number;
     H: number;
   } | null> {
-    const xml = await withFullRender(svgMarkup);
+    const xml = await (fonts ? portableSvg() : withFullRender(svgMarkup));
     if (!xml) return null;
     const W = Math.ceil(layout.width),
       H = Math.ceil(layout.height);
@@ -1669,10 +1786,12 @@
       img.onerror = rej;
       img.src = url;
     });
-    const f = 2;
+    // Browsers refuse a canvas past about 16k on a side (and hand back a blank
+    // one), so a huge map gives up sharpness rather than the whole picture.
+    const f = Math.min(2, 16000 / Math.max(W, H), Math.sqrt(120e6 / (W * H)));
     const canvas = document.createElement('canvas');
-    canvas.width = W * f;
-    canvas.height = H * f;
+    canvas.width = Math.round(W * f);
+    canvas.height = Math.round(H * f);
     const ctx = canvas.getContext('2d')!;
     ctx.scale(f, f);
     ctx.drawImage(img, 0, 0);
@@ -1680,34 +1799,22 @@
     return { canvas, W, H };
   }
 
-  function download(blob: Blob, name: string) {
-    const u = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = u;
-    a.download = name;
-    a.click();
-    URL.revokeObjectURL(u);
-  }
+  const download = async (blob: Blob, ext: string) =>
+    exportFile(`${sheet.title || 'mindmap'}${ext}`, new Uint8Array(await blob.arrayBuffer()));
 
   /** Save the sheet as vector SVG — scales without blurring, and stays editable
    * in Illustrator/Inkscape/Figma, which a PNG never is. */
   export async function exportSvg() {
-    const xml = await withFullRender(svgMarkup);
-    if (xml) {
-      download(
-        new Blob([xml], { type: 'image/svg+xml;charset=utf-8' }),
-        `${sheet.title || 'mindmap'}.svg`
-      );
-    }
+    const xml = await portableSvg();
+    if (xml) await download(new Blob([xml]), '.svg');
   }
 
   /** Rasterize the current sheet to a PNG and download it. */
   export async function exportPng() {
     const r = await renderCanvas();
-    if (!r) return;
-    r.canvas.toBlob((blob) => {
-      if (blob) download(blob, `${sheet.title || 'mindmap'}.png`);
-    }, 'image/png');
+    const blob = r && (await new Promise<Blob | null>((res) => r.canvas.toBlob(res, 'image/png')));
+    if (!blob) throw new Error('the picture could not be drawn');
+    await download(blob, '.png');
   }
 
   /**
@@ -1717,7 +1824,7 @@
    */
   export async function thumbnail(maxW = 320): Promise<Uint8Array | null> {
     try {
-      const r = await renderCanvas();
+      const r = await renderCanvas(false); // too small to tell the fonts apart
       if (!r) return null;
       const s = Math.min(1, maxW / r.canvas.width);
       const tw = Math.max(1, Math.round(r.canvas.width * s));
@@ -1737,17 +1844,14 @@
   /** Export the current sheet as a single-page PDF (embedded JPEG). */
   export async function exportPdf() {
     const r = await renderCanvas();
-    if (!r) return;
+    if (!r) throw new Error('the picture could not be drawn');
     const jpegBlob = await new Promise<Blob | null>((res) =>
       r.canvas.toBlob(res, 'image/jpeg', 0.92)
     );
-    if (!jpegBlob) return;
+    if (!jpegBlob) throw new Error('the picture could not be drawn');
     const jpeg = new Uint8Array(await jpegBlob.arrayBuffer());
     const pdf = buildPdf(jpeg, r.canvas.width, r.canvas.height, r.W, r.H);
-    download(
-      new Blob([pdf as BlobPart], { type: 'application/pdf' }),
-      `${sheet.title || 'mindmap'}.pdf`
-    );
+    await download(new Blob([pdf as BlobPart]), '.pdf');
   }
 
   function buildPdf(jpeg: Uint8Array, iw: number, ih: number, pw: number, ph: number): Uint8Array {
@@ -1814,13 +1918,19 @@
     resources;
     imgCache.clear();
   });
+  function base64(bytes: Uint8Array): string {
+    let bin = '';
+    // In chunks: one character at a time is slow on a photo, all at once overflows.
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+      bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    }
+    return btoa(bin);
+  }
   function imgUrl(path: string): string | null {
     if (imgCache.has(path)) return imgCache.get(path)!;
     const bytes = resources[path];
     if (!bytes) return null;
-    let bin = '';
-    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]!);
-    const url = `data:${mimeForPath(path)};base64,${btoa(bin)}`;
+    const url = `data:${mimeForPath(path)};base64,${base64(bytes)}`;
     imgCache.set(path, url);
     return url;
   }
@@ -1932,11 +2042,6 @@
     star: '⭐',
     'star-yellow': '⭐',
     'star-blue': '🌟',
-    'task-done': '✅',
-    'task-start': '🔵',
-    'task-25%': '◔',
-    'task-50%': '◑',
-    'task-75%': '◕',
     idea: '💡',
     question: '❓',
     people: '👤',
@@ -1990,6 +2095,34 @@
     const hugs = isTextOnLines(sheet) && nodeShape(n) === 'none' && !n.noteLines.length;
     return hugs ? mid + LINE_HUG : mid;
   }
+  /** Tick a task off, or put it back to do. */
+  function toggleTask(t: Topic) {
+    const i = t.markers?.findIndex((m) => taskProgress(m) !== null) ?? -1;
+    if (i < 0 || presenterMode) return;
+    t.markers![i] = t.markers![i] === 'task-done' ? 'task-start' : 'task-done';
+    markDirty();
+  }
+
+  /** Follow a topic's link: another topic on this sheet, or out to the browser. */
+  function openLink(t: Topic) {
+    const link = t.hyperlink;
+    if (!link?.value) return;
+    if (link.type === 'topic') {
+      if (!findTopic(sheet, link.value)) return;
+      expandAncestors(link.value);
+      selectOnly(link.value);
+      // After the layout has the unfolded branch in it.
+      void tick().then(() => centerOn(link.value));
+      return;
+    }
+    if (link.type === 'file') return; // a path on whoever's computer wrote it
+    const value = link.value.trim();
+    // "example.com" typed without a scheme still means the web; anything that
+    // names another scheme (javascript:, data:) is never followed.
+    if (/^(https?:\/\/|mailto:)/i.test(value)) void openExternal(value);
+    else if (!/^[a-z][a-z0-9+.-]*:(?!\d)/i.test(value)) void openExternal(`https://${value}`);
+  }
+
   function badges(t: Topic): string {
     // Badges are editing affordances, not content: while presenting they only
     // tell the audience that something is hidden from them.
@@ -1997,7 +2130,6 @@
     let s = '';
     // With the note spelled out under the title the badge is just noise.
     if (t.note?.plain && !sheet.settings?.displayAllNotes) s += '📝';
-    if (t.hyperlink?.value) s += '🔗';
     if (t.image?.resource) s += '🖼';
     return s;
   }
@@ -2338,6 +2470,8 @@
           {/if}
 
           {#if n.id !== editingId}
+            <!-- The baseline is repeated on every tspan: Safari's engine, which the Mac
+                 app runs on, does not hand it down from the text element. -->
             {@const cy = titleCenterY(n)}
             {@const ta = titleAnchor(n.topic.style?.font?.align, n.w, defaultAlign(n))}
             {@const tf = titleFont(n.topic, n.depth)}
@@ -2352,7 +2486,11 @@
               fill={textFill(n)}
             >
               {#each n.lines as line, li (li)}
-                <tspan x={ta.x} y={cy + (li - (n.lines.length - 1) / 2) * n.lineH}>{line}</tspan>
+                <tspan
+                  dominant-baseline="central"
+                  x={ta.x}
+                  y={cy + (li - (n.lines.length - 1) / 2) * n.lineH}>{line}</tspan
+                >
               {/each}
             </text>
             {#if n.noteLines.length}
@@ -2366,6 +2504,7 @@
               >
                 {#each n.noteLines as line, ni (ni)}
                   <tspan
+                    dominant-baseline="central"
                     x={ta.x}
                     y={cy + (n.lines.length * n.lineH) / 2 + (ni + 0.5) * noteFont.lineH}
                     >{line}</tspan
@@ -2408,8 +2547,38 @@
 
           {#if n.topic.markers?.length}
             <g transform={`translate(6 -8)`}>
-              {#each n.topic.markers as mk, mi (mk)}
-                {#if mk.startsWith('priority-')}
+              {#each n.topic.markers as mk, mi (mi)}
+                {@const progress = taskProgress(mk)}
+                {#if progress !== null}
+                  <g
+                    class="task"
+                    role="checkbox"
+                    tabindex={-1}
+                    aria-checked={progress === 1}
+                    aria-label={`${n.topic.title} done`}
+                    transform={`translate(${mi * 19} 0)`}
+                    onpointerdown={(e) => {
+                      e.stopPropagation();
+                      toggleTask(n.topic);
+                    }}
+                    ondblclick={(e) => e.stopPropagation()}
+                  >
+                    <circle
+                      r="7.5"
+                      fill={progress === 1 ? '#2e7d4f' : '#ffffff'}
+                      stroke={progress === 1 ? '#2e7d4f' : '#5b6472'}
+                      stroke-width="1.6"
+                    />
+                    <path
+                      d={taskPath(progress)}
+                      fill={progress === 1 ? 'none' : '#5b6472'}
+                      stroke={progress === 1 ? '#ffffff' : 'none'}
+                      stroke-width="2"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    />
+                  </g>
+                {:else if mk.startsWith('priority-')}
                   {@const p = mk.slice('priority-'.length)}
                   <g transform={`translate(${mi * 19} 0)`}>
                     <circle r="8" fill={PRIORITY_COLORS[p] ?? '#64748b'} />
@@ -2431,6 +2600,32 @@
           {/if}
           {#if badges(n.topic)}
             <text x={n.w - 2} y={n.h + 12} font-size="11" text-anchor="end">{badges(n.topic)}</text>
+          {/if}
+          {#if n.topic.hyperlink?.value}
+            <!-- Works while presenting too: a link is content, not an editing aid. -->
+            <g
+              class="link"
+              role="link"
+              tabindex={-1}
+              aria-label={`Open ${n.topic.hyperlink.value}`}
+              transform={`translate(${n.w - 6} 0)`}
+              onpointerdown={(e) => {
+                e.stopPropagation();
+                openLink(n.topic);
+              }}
+              ondblclick={(e) => e.stopPropagation()}
+            >
+              <title>{n.topic.hyperlink.value}</title>
+              <circle r="8" fill="#ffffff" stroke={n.color} stroke-width="1.5" />
+              <path
+                d="M-2.5 2.5 L2.5 -2.5 M-1.2 -2.5 H2.5 V1.2"
+                fill="none"
+                stroke={n.color}
+                stroke-width="1.6"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </g>
           {/if}
           {#if n.topic.labels?.length}
             <text x="2" y={n.h + 12} font-size="10" text-anchor="start" fill="#6b7280"
@@ -2577,6 +2772,16 @@
         <button role="menuitem" onclick={() => runOnCtxTopic(beginEdit)}
           >Rename <kbd>F2</kbd></button
         >
+        {#if ctxTopic?.hyperlink?.value}
+          <button
+            role="menuitem"
+            onclick={() =>
+              runOnCtxTopic((id) => {
+                const t = findTopic(sheet, id);
+                if (t) openLink(t);
+              })}>Open link</button
+          >
+        {/if}
         <button
           role="menuitem"
           onclick={() =>
@@ -2591,24 +2796,24 @@
           onclick={() => {
             ctxMenu = null;
             copySelectedToSystem(false);
-          }}>Copy <kbd>Ctrl+C</kbd></button
+          }}>Copy <kbd>{keys('Ctrl+C')}</kbd></button
         >
         <button
           role="menuitem"
           onclick={() => {
             ctxMenu = null;
             copySelectedToSystem(true);
-          }}>Cut <kbd>Ctrl+X</kbd></button
+          }}>Cut <kbd>{keys('Ctrl+X')}</kbd></button
         >
         <button role="menuitem" onclick={() => runOnCtxTopic(pasteFromSystem)}
-          >Paste as child <kbd>Ctrl+V</kbd></button
+          >Paste as child <kbd>{keys('Ctrl+V')}</kbd></button
         >
         <button
           role="menuitem"
           onclick={() => {
             ctxMenu = null;
             duplicateSelected();
-          }}>Duplicate <kbd>Ctrl+D</kbd></button
+          }}>Duplicate <kbd>{keys('Ctrl+D')}</kbd></button
         >
         <hr />
         {#if ctxTopic && hasChildren(ctxTopic)}
@@ -2686,14 +2891,14 @@
           onclick={() => {
             ctxMenu = null;
             setAllCollapsed(false);
-          }}>Expand all <kbd>Ctrl+*</kbd></button
+          }}>Expand all <kbd>{keys('Ctrl+*')}</kbd></button
         >
         <button
           role="menuitem"
           onclick={() => {
             ctxMenu = null;
             setAllCollapsed(true);
-          }}>Collapse all <kbd>Ctrl+/</kbd></button
+          }}>Collapse all <kbd>{keys('Ctrl+/')}</kbd></button
         >
       {/if}
     </div>
@@ -2764,11 +2969,14 @@
   <!-- Editing chrome: kept off the screen the audience is looking at. -->
   {#if !presenterMode}
     <div class="zoombar" role="toolbar" tabindex={-1} onpointerdown={(e) => e.stopPropagation()}>
-      <button title="Zoom out (Ctrl+-)" aria-label="Zoom out" onclick={zoomOut}>−</button>
-      <button class="pct" title="Reset to 100% (Ctrl+0)" aria-label="Reset zoom" onclick={zoomReset}
-        >{Math.round(scale * 100)}%</button
+      <button title={keys('Zoom out (Ctrl+-)')} aria-label="Zoom out" onclick={zoomOut}>−</button>
+      <button
+        class="pct"
+        title={keys('Reset to 100% (Ctrl+0)')}
+        aria-label="Reset zoom"
+        onclick={zoomReset}>{Math.round(scale * 100)}%</button
       >
-      <button title="Zoom in (Ctrl+=)" aria-label="Zoom in" onclick={zoomIn}>+</button>
+      <button title={keys('Zoom in (Ctrl+=)')} aria-label="Zoom in" onclick={zoomIn}>+</button>
       <button title="Fit map to view" aria-label="Fit map to view" onclick={fitView}>⛶</button>
     </div>
   {/if}
@@ -2802,8 +3010,9 @@
           y={(-ty / scale) * mini.s}
           width={(viewW / scale) * mini.s}
           height={(viewH / scale) * mini.s}
-          fill="rgba(31,79,208,0.12)"
-          stroke="#1d4ed8"
+          fill="var(--accent)"
+          fill-opacity="0.14"
+          stroke="var(--accent)"
           stroke-width="1.5"
         />
       {/if}
@@ -2812,8 +3021,7 @@
 
   {#if showHint && !presenterMode}
     <div class="hint">
-      Tab: child · Enter: sibling · F2: rename · Del: delete · Ctrl+C/V: copy/paste · "*" expand all
-      · "/" collapse all · Ctrl+F: find · right-click: menu
+      {keys('Tab: child · Enter: sibling · type to rename · F1: all shortcuts')}
     </div>
   {/if}
 </div>
@@ -2891,6 +3099,10 @@
       opacity: 1;
     }
   }
+  .task,
+  .link {
+    cursor: pointer;
+  }
   .toggle.collapsed {
     opacity: 1;
   }
@@ -2942,7 +3154,7 @@
     left: 50%;
     bottom: 10px;
     transform: translateX(-50%);
-    background: rgba(28, 34, 48, 0.82);
+    background: rgba(11, 10, 15, 0.82);
     color: #fff;
     font-size: 12px;
     padding: 5px 12px;

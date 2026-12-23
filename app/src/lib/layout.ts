@@ -7,6 +7,7 @@
  */
 
 import type { FontStyle, Sheet, StructureId, Topic } from '../../../src/index.js';
+import { clampImageSize, IMG_DEFAULT } from './images.js';
 import { isTextOnLines, paletteForSheet, rootColorForSheet } from './mapAppearance.js';
 
 export interface LaidOutNode {
@@ -564,6 +565,38 @@ interface Cursor {
   v: number;
 }
 
+/** Room a topic's picture takes above its box, where the view draws it. */
+type Box = Pick<LaidOutNode, 'x' | 'y' | 'w' | 'h'>;
+
+/**
+ * The box an arrow key should reach from `from`: the closest one lying wholly on
+ * that side, where being out of line counts for more than being further on.
+ */
+export function neighbour<T extends Box>(from: Box, all: T[], key: string): T | undefined {
+  const across = key === 'ArrowUp' || key === 'ArrowDown';
+  const back = key === 'ArrowUp' || key === 'ArrowLeft';
+  // [near edge, far edge] along the direction of travel, and across it.
+  const along = (b: Box) => (across ? [b.y, b.y + b.h] : [b.x, b.x + b.w]) as [number, number];
+  const side = (b: Box) => (across ? [b.x, b.x + b.w] : [b.y, b.y + b.h]) as [number, number];
+  const gap = (a: [number, number], b: [number, number]) => Math.max(b[0] - a[1], a[0] - b[1]);
+  let best: T | undefined;
+  let bestScore = Infinity;
+  for (const b of all) {
+    const ahead = back ? along(from)[0] - along(b)[1] : along(b)[0] - along(from)[1];
+    if (ahead < 0) continue;
+    const mid = (r: [number, number]) => (r[0] + r[1]) / 2;
+    const off = Math.max(0, gap(side(from), side(b)));
+    // Centres only break ties between boxes that are equally in line.
+    const score = ahead + 3 * off + 0.01 * Math.abs(mid(side(from)) - mid(side(b)));
+    if (score < bestScore) [best, bestScore] = [b, score];
+  }
+  return best;
+}
+
+export function imageRoom(t: Topic): number {
+  return t.image ? clampImageSize(t.image.height ?? IMG_DEFAULT.height) + 6 : 0;
+}
+
 function placeH(
   t: Topic,
   depth: number,
@@ -578,15 +611,25 @@ function placeH(
   const boxLeft = dir > 0 ? nearX : nearX - s.w;
   const farX = dir > 0 ? nearX + s.w : nearX - s.w;
   const kids = visibleChildren(t);
+  const above = imageRoom(t);
+  const start = cursor.v;
+  const from = nodes.length;
   let cy: number;
   if (kids.length === 0) {
-    cy = cursor.v + s.h / 2;
-    cursor.v += s.h + ROW_GAP;
+    cy = cursor.v + above + s.h / 2;
+    cursor.v += above + s.h + ROW_GAP;
   } else {
     const childNearX = farX + dir * LEVEL_GAP;
     const cys = kids.map((k) => placeH(k, depth + 1, side, dir, childNearX, color, cursor, nodes));
     cy = (cys[0]! + cys[cys.length - 1]!) / 2;
-    // A parent taller than its children's span must still claim its own room.
+    // A parent taller than its children's span must still claim its own room,
+    // on both ends: the branch moves down if its top would reach the one before.
+    const short = start - (cy - s.h / 2 - above);
+    if (short > 0) {
+      shiftRange(nodes, from, 0, short);
+      cy += short;
+      cursor.v += short;
+    }
     cursor.v = Math.max(cursor.v, cy + s.h / 2 + ROW_GAP);
   }
   nodes.push(mkNode(t, boxLeft, cy - s.h / 2, s, depth, side, color));
@@ -604,9 +647,12 @@ function placeV(
   nodes: LaidOutNode[]
 ): number {
   const s = sizeOf(t, depth);
-  const boxTop = dir > 0 ? nearY : nearY - s.h;
-  const farY = dir > 0 ? nearY + s.h : nearY - s.h;
+  const above = imageRoom(t);
+  const boxTop = dir > 0 ? nearY + above : nearY - s.h;
+  const farY = dir > 0 ? boxTop + s.h : boxTop - above;
   const kids = visibleChildren(t);
+  const start = cursor.v;
+  const from = nodes.length;
   let cx: number;
   if (kids.length === 0) {
     cx = cursor.v + s.w / 2;
@@ -615,6 +661,12 @@ function placeV(
     const childNearY = farY + dir * LEVEL_GAP;
     const cxs = kids.map((k) => placeV(k, depth + 1, side, dir, childNearY, color, cursor, nodes));
     cx = (cxs[0]! + cxs[cxs.length - 1]!) / 2;
+    const short = start - (cx - s.w / 2);
+    if (short > 0) {
+      shiftRange(nodes, from, short, 0);
+      cx += short;
+      cursor.v += short;
+    }
     cursor.v = Math.max(cursor.v, cx + s.w / 2 + COL_GAP);
   }
   nodes.push(mkNode(t, cx - s.w / 2, boxTop, s, depth, side, color));
@@ -817,7 +869,7 @@ function bboxOf(ns: LaidOutNode[]): BBox | null {
     maxY = -Infinity;
   for (const n of ns) {
     minX = Math.min(minX, n.x);
-    minY = Math.min(minY, n.y);
+    minY = Math.min(minY, n.y - imageRoom(n.topic));
     maxX = Math.max(maxX, n.x + n.w);
     maxY = Math.max(maxY, n.y + n.h);
   }
@@ -832,7 +884,7 @@ function normalize(layout: Layout): Layout {
     maxY = -Infinity;
   for (const n of nodes) {
     minX = Math.min(minX, n.x);
-    minY = Math.min(minY, n.y);
+    minY = Math.min(minY, n.y - imageRoom(n.topic));
     maxX = Math.max(maxX, n.x + n.w);
     maxY = Math.max(maxY, n.y + n.h);
   }
@@ -926,28 +978,24 @@ function fishbone(
 
   const bones = visibleChildren(root);
   const pairs = Math.max(1, Math.ceil(bones.length / 2));
-  const spineLen = Math.max(260, pairs * 170);
+  let spineLen = Math.max(260, pairs * 170);
+  const slotW = spineLen / (pairs + 1);
   const headX = sgn > 0 ? -rootS.w / 2 : rootS.w / 2;
-  const tailX = headX - sgn * spineLen;
-  edges.push({
-    id: 'spine',
-    x1: headX,
-    y1: 0,
-    x2: tailX,
-    y2: 0,
-    color: '#64748b',
-    kind: 'straight',
-    width: 3
-  });
 
-  const boneDX = 48,
-    boneDY = 104;
+  const boneDX = 48;
+  // How far out from the head each side of the spine is already filled. A side
+  // starts at the head itself, so a wide first column can't run into the root.
+  const filled = { above: 0, below: 0 };
   bones.forEach((b, i) => {
     const above = i % 2 === 0;
     const slot = Math.floor(i / 2) + 1;
-    const attachX = headX - sgn * spineLen * (slot / (pairs + 1));
+    const nodesFrom = nodes.length;
+    const edgesFrom = edges.length;
+    // Built with the bone meeting the spine at x = 0, then slid out to its slot.
+    const attachX = 0;
     const color = colorFor(i, paletteForSheet(sheet));
     const bs = sizeOf(b);
+    const boneDY = Math.max(104, bs.h / 2 + 40);
     const cyB = above ? -boneDY : boneDY;
     const cxB = attachX - sgn * boneDX;
     nodes.push(mkNode(b, cxB - bs.w / 2, cyB - bs.h / 2, bs, 1, 'right', color));
@@ -991,6 +1039,32 @@ function fishbone(
       }
     };
     stack(b, 2);
+
+    // Evenly spaced slots, unless this column needs more room than that to
+    // clear the one before it on the same side of the spine.
+    const column = nodes.slice(nodesFrom);
+    const near = Math.min(...column.map((n) => (sgn > 0 ? -(n.x + n.w) : n.x)));
+    const far = Math.max(...column.map((n) => (sgn > 0 ? -n.x : n.x + n.w)));
+    const side = above ? 'above' : 'below';
+    const out = Math.max(slot * slotW, filled[side] + 16 - near);
+    filled[side] = out + far;
+    spineLen = Math.max(spineLen, out + 40);
+    const dx = headX - sgn * out;
+    shiftRange(nodes, nodesFrom, dx, 0);
+    for (const e of edges.slice(edgesFrom)) {
+      e.x1 += dx;
+      e.x2 += dx;
+    }
+  });
+  edges.unshift({
+    id: 'spine',
+    x1: headX,
+    y1: 0,
+    x2: headX - sgn * spineLen,
+    y2: 0,
+    color: '#64748b',
+    kind: 'straight',
+    width: 3
   });
   return { nodes, edges };
 }
@@ -1130,7 +1204,7 @@ function matrix(sheet: Sheet): { nodes: LaidOutNode[]; gridLines: GridLine[] } {
   const colData = cols.map((c) => {
     const cells: { topic: Topic; size: ReturnType<typeof sizeOf>; depth: number }[] = [];
     const walk = (t: Topic, depth: number) => {
-      cells.push({ topic: t, size: sizeOf(t), depth });
+      cells.push({ topic: t, size: sizeOf(t, 2), depth });
       for (const g of visibleChildren(t)) walk(g, depth + 1);
     };
     for (const g of visibleChildren(c)) walk(g, 0);
@@ -1168,7 +1242,7 @@ function treeTable(sheet: Sheet): { nodes: LaidOutNode[]; gridLines: GridLine[] 
   let y = 0;
   const rowYs: number[] = [];
   const walk = (t: Topic, depth: number) => {
-    const s = sizeOf(t);
+    const s = sizeOf(t, depth);
     nodes.push(
       mkNode(
         t,
@@ -1209,7 +1283,7 @@ function grid(sheet: Sheet): { nodes: LaidOutNode[]; gridLines: GridLine[] } {
   const cells = kids.map((t) => {
     const rows: { topic: Topic; s: ReturnType<typeof sizeOf>; depth: number }[] = [];
     const walk = (x: Topic, depth: number) => {
-      rows.push({ topic: x, s: sizeOf(x), depth });
+      rows.push({ topic: x, s: sizeOf(x, depth ? 2 : 1), depth });
       for (const c of visibleChildren(x)) walk(c, depth + 1);
     };
     walk(t, 0);
@@ -1368,6 +1442,7 @@ export function layoutSheet(sheet: Sheet): Layout {
 
   // Summaries: a bracket spanning the children, plus the summary topic node.
   const summaries: SummaryDeco[] = [];
+  const summaryNodes: LaidOutNode[] = [];
   for (const sm of sheet.summaries ?? []) {
     const ns = sm.childIds.flatMap((cid) => {
       const node = byId.get(cid);
@@ -1382,18 +1457,23 @@ export function layoutSheet(sheet: Sheet): Layout {
     const side = (byId.get(sm.childIds[0]!)?.side === 'left' ? 'left' : 'right') as
       'left' | 'right';
     const midY = (bb.minY + bb.maxY) / 2;
-    const ss = sizeOf(sm.summaryTopic);
+    const dir = side === 'right' ? 1 : -1;
     const bx = side === 'right' ? bb.maxX + 12 : bb.minX - 12;
-    const nodeX = side === 'right' ? bx + 22 : bx - 22 - ss.w;
     summaries.push({ id: sm.id, side, x: bx, y1: bb.minY, y2: bb.maxY });
-    nodes.push(mkNode(sm.summaryTopic, nodeX, midY - ss.h / 2, ss, 2, side, SUMMARY_COLOR));
+    // The summary topic can hold a branch of its own, growing outward.
+    const from = summaryNodes.length;
+    const color = SUMMARY_COLOR;
+    const cy = placeH(sm.summaryTopic, 2, side, dir, bx + dir * 22, color, { v: 0 }, summaryNodes);
+    shiftRange(summaryNodes, from, 0, midY - cy);
   }
+  nodes.push(...summaryNodes);
 
   edges = treeLike
     ? buildEdges(sheet, nodes, kind)
     : // These structures draw their own edges, so the floating subtrees — the
-      // only topics they didn't place themselves — bring only their own.
-      [...edges, ...buildEdges(sheet, floating, styleKind(sheet, 'bezier'))];
+      // only topics they didn't place themselves, along with summary branches —
+      // bring only their own.
+      [...edges, ...buildEdges(sheet, [...floating, ...summaryNodes], styleKind(sheet, 'bezier'))];
   return normalize({
     nodes,
     edges,

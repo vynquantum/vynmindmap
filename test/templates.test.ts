@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 
-import { TEMPLATES, templateWorkbook } from '../app/src/lib/templates.js';
+import { COLOR_THEMES } from '../app/src/lib/mapAppearance.js';
+import { TEMPLATES, templateStructure, templateWorkbook } from '../app/src/lib/templates.js';
 import { walkSheetTopics } from '../src/index.js';
 
 describe('starter templates', () => {
@@ -20,6 +21,15 @@ describe('starter templates', () => {
     for (const t of TEMPLATES) {
       const ids = [...walkSheetTopics(templateWorkbook(t.id)!.sheets[0]!)].map((x) => x.id);
       expect(new Set(ids).size, t.id).toBe(ids.length);
+    }
+  });
+
+  it('names a real chart type and colour theme in every template', () => {
+    for (const t of TEMPLATES) {
+      const sheet = templateWorkbook(t.id)!.sheets[0]!;
+      // The parser falls back silently, so a typo would only show as a dull map.
+      expect(sheet.structure, t.id).toBe(templateStructure(t));
+      expect(COLOR_THEMES.map((c) => c.id) as string[], t.id).toContain(sheet.theme);
     }
   });
 

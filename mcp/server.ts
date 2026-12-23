@@ -17,9 +17,9 @@ import { z } from 'zod';
 import {
   addChild,
   createWorkbook,
+  documentFromFile,
   markdownToWorkbook,
   mergeDocuments,
-  newDocument,
   readVmm,
   walkSheetTopics,
   workbookToMarkdown,
@@ -46,16 +46,13 @@ function keptResources(path: string): Record<string, Uint8Array> {
 }
 
 function save(path: string, wb: Workbook, resources: Record<string, Uint8Array> = {}): void {
-  writeFileSync(path, writeVmm(wb, resources));
+  // Rewriting a map must not restart its "created" date.
+  const created = existsSync(path) ? readVmm(readFileSync(path)).manifest.created : undefined;
+  writeFileSync(path, writeVmm(wb, resources, created ? { created } : {}));
 }
 
-/** Either lane, so merge_maps can take a mix of `.vmm` and Markdown files. */
-function readDocument(path: string): VmmDocument {
-  if (/\.(md|markdown|txt)$/i.test(path)) {
-    return newDocument(markdownToWorkbook(readFileSync(path, 'utf8')));
-  }
-  return readVmm(readFileSync(path));
-}
+/** Any supported file, so merge_maps takes `.vmm`, Markdown, `.xmind` and `.opml`. */
+const readDocument = (path: string): VmmDocument => documentFromFile(path, readFileSync(path));
 
 function findByText(wb: Workbook, needle: string): Topic | undefined {
   const lc = needle.toLowerCase();

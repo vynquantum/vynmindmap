@@ -4,6 +4,7 @@
    * App.svelte or MindMapView.svelte — keep the two in step when adding keys.
    */
   import { trapFocus } from './a11y.js';
+  import { keys as forKeyboard } from './platform.js';
 
   let { onClose }: { onClose: () => void } = $props();
 
@@ -31,7 +32,8 @@
         ['Ctrl+C / X / V', 'Copy, cut, paste'],
         ['Ctrl+D', 'Duplicate'],
         ['Delete', 'Delete topic'],
-        ['F2', 'Rename topic']
+        ['F2', 'Rename topic'],
+        ['Any letter', 'Retitle the topic by typing']
       ]
     },
     {
@@ -100,7 +102,7 @@
         <section>
           <h3>{group.title}</h3>
           {#each group.keys as [key, what] (key)}
-            <div class="row"><kbd>{key}</kbd><span>{what}</span></div>
+            <div class="row"><kbd>{forKeyboard(key)}</kbd><span>{what}</span></div>
           {/each}
         </section>
       {/each}

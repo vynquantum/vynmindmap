@@ -20,7 +20,7 @@ export function clipText(topics: readonly Topic[]): string {
     for (const c of t.children ?? []) emit(c, depth + 1);
   };
   for (const t of topics) emit(t, 0);
-  out.push(`<!-- vmm:clip ${JSON.stringify(topics)} -->`);
+  out.push(`<!-- vmm:clip ${JSON.stringify(topics).replace(/-->/g, '--\\u003e')} -->`);
   return out.join('\n');
 }
 
@@ -66,7 +66,7 @@ function outlineToTopics(text: string): Topic[] {
       // A heading only reads as one at the start of the line, so it never takes
       // the indent; every other line becomes a list item at its own depth.
       if (/^#{1,6}\s/.test(body)) return body;
-      const item = /^[-*]\s/.test(body) ? body : `- ${body}`;
+      const item = /^([-*+]|\d+[.)])\s/.test(body) ? body : `- ${body}`;
       return '  '.repeat(Math.round(indentOf(l) / step)) + item;
     })
     .join('\n');

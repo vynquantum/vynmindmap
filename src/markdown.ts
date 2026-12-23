@@ -62,6 +62,10 @@ interface TopicMeta {
   [key: string]: unknown;
 }
 
+/** Markers a Markdown task checkbox maps onto. */
+const TASK_TODO = 'task-start';
+const TASK_DONE = 'task-done';
+
 const META_RE = /\s*<!--\s*vmm:\s*(\{[\s\S]*?\})\s*-->\s*$/;
 
 function splitMeta(text: string): { title: string; meta?: TopicMeta } {
@@ -148,7 +152,10 @@ function noteLines(topic: Topic, indent: string): string[] {
 function titleWithMeta(topic: Topic, withIds: ReadonlySet<string>): string {
   const meta = collectMeta(topic, withIds.has(topic.id));
   const title = topic.title.replace(/\r?\n/g, ' ');
-  return meta ? `${title} <!-- vmm: ${JSON.stringify(meta)} -->` : title;
+  // An arrow typed in a note or link must not close the comment early.
+  return meta
+    ? `${title} <!-- vmm: ${JSON.stringify(meta).replace(/-->/g, '--\\u003e')} -->`
+    : title;
 }
 
 /** Topic ids a connector points at: the only ones worth writing into the text. */
@@ -210,7 +217,8 @@ function parseFrontmatter(md: string): { body: string; fm: Frontmatter } {
     const kv = /^(\w+):\s*(.*)$/.exec(line.trim());
     if (!kv) continue;
     const key = kv[1]!;
-    const value = kv[2]!.replace(/^["']|["']$/g, '').trim();
+    // Only a matching pair is quoting; a lone quote is part of the title.
+    const value = kv[2]!.replace(/^(["'])(.*)\1$/, '$2').trim();
     if (key === 'title') fm.title = value;
     // An unknown structure is ignored, not fatal: the parser is lenient, and the
     // caller falls back to the documented default rather than losing the import.
@@ -229,8 +237,13 @@ function parseFrontmatter(md: string): { body: string; fm: Frontmatter } {
 // Parse: Markdown → Sheet / Workbook
 // ---------------------------------------------------------------------------
 
-const HEADING_RE = /^(#{1,6})\s+(.*)$/;
-const LIST_RE = /^(\s*)[-*]\s+(.*)$/;
+const HEADING_RE = /^(#{1,6})(?:\s+(.*))?$/;
+// Bullets (`-`, `*`, `+`) and ordered items (`1.`, `1)`), with an empty title allowed.
+const LIST_RE = /^(\s*)(?:[-*+]|\d{1,9}[.)])(?:\s+(.*))?$/;
+/** A thematic break is a divider on the page, not text belonging to a topic. */
+const RULE_RE = /^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/;
+/** A task-list checkbox opening an item: `[ ] todo`, `[x] done`. */
+const TASK_RE = /^\[([ xX])\]\s+/;
 
 export function markdownToSheet(md: string): Sheet {
   const { body, fm } = parseFrontmatter(md);
@@ -242,7 +255,10 @@ export function markdownToSheet(md: string): Sheet {
   let root: Topic | undefined;
   const headingStack: (Topic | undefined)[] = []; // indexed by heading level (1..6)
   let currentHeading: Topic | undefined;
-  let listStack: Topic[] = [];
+  // Open list items, each with the indent it was written at. Nesting is read
+  // from the indents relative to each other, so 2-space, 4-space and tabbed
+  // lists all come out as the author sees them.
+  let listStack: { indent: number; topic: Topic }[] = [];
 
   const ensureRoot = (): Topic => {
     if (!root) {
@@ -255,8 +271,12 @@ export function markdownToSheet(md: string): Sheet {
 
   const makeTopic = (text: string): Topic => {
     const { title, meta } = splitMeta(text);
-    const topic = createTopic(title);
+    const task = TASK_RE.exec(title);
+    const topic = createTopic(task ? title.slice(task[0].length) : title);
     applyMeta(topic, meta);
+    if (task) {
+      topic.markers = [task[1] === ' ' ? TASK_TODO : TASK_DONE, ...(topic.markers ?? [])];
+    }
     return topic;
   };
 
@@ -266,7 +286,7 @@ export function markdownToSheet(md: string): Sheet {
     const heading = HEADING_RE.exec(raw);
     if (heading) {
       const level = heading[1]!.length;
-      const topic = makeTopic(heading[2]!);
+      const topic = makeTopic(heading[2] ?? '');
 
       if (level === 1 && !root) {
         root = topic;
@@ -295,19 +315,19 @@ export function markdownToSheet(md: string): Sheet {
       continue;
     }
 
+    if (RULE_RE.test(raw)) continue;
+
     const list = LIST_RE.exec(raw);
     if (list) {
       ensureRoot();
-      const indent = list[1]!.replace(/\t/g, '  ').length;
-      const depth = Math.floor(indent / 2);
-      const topic = makeTopic(list[2]!);
+      const indent = list[1]!.replace(/\t/g, '    ').length;
+      const topic = makeTopic(list[2] ?? '');
 
-      const parent =
-        depth === 0 ? (currentHeading ?? root!) : (listStack[depth - 1] ?? currentHeading ?? root!);
+      while (listStack.length && listStack[listStack.length - 1]!.indent >= indent) listStack.pop();
+      const parent = listStack[listStack.length - 1]?.topic ?? currentHeading ?? root!;
       parent.children ??= [];
       parent.children.push(topic);
-      listStack.length = depth + 1;
-      listStack[depth] = topic;
+      listStack.push({ indent, topic });
       continue;
     }
 
@@ -317,7 +337,7 @@ export function markdownToSheet(md: string): Sheet {
     // inside the note, and one that would otherwise read as a heading or a
     // list item. Anything else is taken as note text as it stands, which is
     // what a hand-written file tends to look like.
-    const target = listStack[listStack.length - 1] ?? currentHeading ?? root;
+    const target = listStack[listStack.length - 1]?.topic ?? currentHeading ?? root;
     if (target) {
       const quote = /^\s*>\s?(.*)$/.exec(raw);
       const text = quote ? quote[1]! : raw.trim();

@@ -40,13 +40,15 @@ Rules:
 2. **`# H1`** is the single **central topic** (the root).
 3. **`## H2`** lines are the **level-1 branches**.
 4. **`-` list items** under a branch are its children; nested lists nest deeper.
-5. Indent nested list items by **2 spaces** per level.
+5. Indent nested list items by **2 spaces** per level. Tabs and other steps are
+   read too: an item is a child of the nearest item above it that is indented less.
 6. **Notes**: a **blockquote** (`>`) under a heading or list item is that topic's
    note — that is also the form export writes, so a note is readable and editable
    in the file. Plain unformatted text works too, but a note line starting with
    `#` or `-` needs the `>` or it reads as another topic.
 7. The parser is lenient — it also accepts deeper headings (`###`…) or lists at any
-   level, and tolerates `*` bullets.
+   level, and tolerates `*`, `+` and numbered (`1.`) bullets.
+8. **Tasks**: `- [ ] text` and `- [x] text` become topics marked to do and done.
 
 ## Structures
 
